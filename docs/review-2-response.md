@@ -10,18 +10,18 @@ and a ~$1,000 account.
 
 | # | Finding | Classification | Action |
 |---|---------|----------------|--------|
-| 1 | Sizing vs fees in a small account | Confirmed conflict (policy fix needed) | Owner decides |
+| 1 | Sizing vs fees in a small account | Confirmed conflict (policy fix needed) | Owner approved option (a), done |
 | 2 | Real shares not verified before a buy | Confirmed weakness. The API *can* verify it, so this is not an API limit | Fixed |
 | 3 | Drawdown adjusted in dollars, not units | Confirmed weakness | Fixed (unitized NAV) |
 | 4 | Incomplete numerical validation | Partly confirmed defect | Fixed |
 | 5a | Pending new buys not in the position count | Confirmed defect | Fixed |
-| 5b | Discretionary sells not capped by turnover | Policy preference (partly disagree) | Owner decides |
+| 5b | Discretionary sells not capped by turnover | Policy preference (partly disagree) | Owner approved capping take-profit only, done |
 | 5c | Duplicate sell while a close order is pending | Confirmed defect | Fixed |
 | 5d | Fills not reconciled with the log | Potential weakness | Fixed (warning) |
 | 6 | Defensive cash counts gross, not net, proceeds | Confirmed defect | Fixed |
 | 7 | Rule interactions untested | Potential weakness | Scenario tests added, findings below |
 | 8 | Research quality | Potential weakness | Phase A spec and proposal checks tightened |
-| 9 | ETF quality (thematic, synthetic) | Potential weakness (policy) | Owner decides |
+| 9 | ETF quality (thematic, synthetic) | Potential weakness (policy) | Owner approved an ETF allowlist, done |
 | 10 | Tests and security | Partly confirmed | Fixed where code can help; limits stated |
 
 ## 1. Position sizing vs trading costs: confirmed
@@ -219,3 +219,30 @@ code does not yet look through an ETF to its holdings.
   - A test fails if a tracked file contains an account file name or a
     position id.
 - **Regression tests:** there is one test for every defect above.
+
+## Owner decisions (2026-12-09)
+
+The owner approved all three policy changes, and they are now implemented.
+
+1. **Round-up sizing.**
+   - A *new* high-conviction position may round up to `rules.economic_min()`, the
+     smallest buy whose fees fit the 3% limit.
+   - It can never go past the 12% cap or any cash, deploy, turnover or industry
+     budget.
+   - Example: $1,000 account, 0.3% spread → the buy is $107.79. An $800 account
+     → skipped, because the 12% cap is $96.
+   - Config: `allocation.round_up_to_economic_size`.
+2. **Take-profit sales count toward the 30-day turnover limit.**
+   - They are cut to the budget that is left, or skipped if what is left is
+     under the minimum order.
+   - Stop-losses, hard-rule exits and concentration trims are not capped.
+   - Config: `take_profit.cap_by_turnover`.
+3. **ETF allowlist** (`hard_rules.allowed_etfs`).
+   - Only broad, physically replicated index UCITS ETFs:
+     - S&P 500: CSPX.L, SXR8.DE, VUSA.L, VUAA.L
+     - MSCI World: IWDA.L, SWDA.L, EUNL.DE
+     - FTSE All-World: VWRL.L, VWRA.L, VWCE.DE
+   - Every other ETF is blocked. A held ETF that is not on the list is proposed
+     for sale.
+   - Looking through an ETF to its holdings is not implemented. An S&P 500 ETF
+     is ~30% tech, so it adds to the tech exposure of the stock holdings.

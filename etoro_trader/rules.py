@@ -36,7 +36,8 @@ HARD_BLOCKED_ETF_NAME_WORDS = (
 REAL_ASSET_SETTLEMENT = 1  # eToro settlementTypeID: 0 CFD, 1 Real Asset, 2 SWAP, 3 crypto margin, 4 future
 
 
-def etf_block_reason(symbol: str, name: str | None, require_ucits: bool = True) -> str | None:
+def etf_block_reason(symbol: str, name: str | None, require_ucits: bool = True,
+                     allowed: list[str] | None = None) -> str | None:
     if symbol.upper() in HARD_BLOCKED_ETF_SYMBOLS:
         return "leveraged_inverse_or_crypto_etf"
     n = (name or "").lower()
@@ -45,6 +46,8 @@ def etf_block_reason(symbol: str, name: str | None, require_ucits: bool = True) 
             return f"etf_name_suggests_{w.strip('-').replace(' ', '_')}"
     if not name:
         return "etf_name_unknown (needed to rule out leveraged/inverse ETFs)"
+    if allowed is not None and symbol.upper() not in {a.upper() for a in allowed}:
+        return "etf_not_on_owner_approved_list (broad physical index UCITS ETFs only)"
     if require_ucits and "ucits" not in n:
         # EU retail accounts can only get US-listed ETFs (SPY, QQQ, ...) as CFDs.
         return "non_ucits_etf (an EU account gets it as a CFD, not real shares)"
@@ -66,7 +69,8 @@ def instrument_eligibility(symbol: str, inst: dict, rules: dict) -> list[str]:
     if type_id not in allowed:
         reasons.append(f"instrument_type_{type_id}_not_allowed (stocks and plain ETFs only)")
     elif type_id == ETF_TYPE_ID:
-        why = etf_block_reason(symbol, inst.get("name"), hr.get("require_ucits_etfs", True))
+        why = etf_block_reason(symbol, inst.get("name"), hr.get("require_ucits_etfs", True),
+                               hr.get("allowed_etfs"))
         if why:
             reasons.append(why)
     if symbol in hr.get("blocked_symbols", []):
@@ -99,7 +103,8 @@ def holding_violations(pos: dict, inst: dict | None, rules: dict) -> list[str]:
         out.append(f"holds_forbidden_type_{type_id}")
     elif type_id == ETF_TYPE_ID:
         why = etf_block_reason(pos["symbol"], (inst or {}).get("name"),
-                               rules["hard_rules"].get("require_ucits_etfs", True))
+                               rules["hard_rules"].get("require_ucits_etfs", True),
+                               rules["hard_rules"].get("allowed_etfs"))
         if why:
             out.append(why)
     bad = sorted({t for t in pos.get("settlement_types") or [] if t != REAL_ASSET_SETTLEMENT})
@@ -347,6 +352,19 @@ def round_trip_cost_pct(inst: dict, amount: float, rules: dict) -> float:
     bid, ask = inst.get("bid") or 0, inst.get("ask") or 0
     spread = (ask - bid) / ((ask + bid) / 2) if bid and ask else 0.0
     return (commission(inst, rules, "buy") + commission(inst, rules, "sell")) / amount + spread
+
+
+def economic_min(inst: dict, rules: dict) -> float:
+    """Smallest buy whose open+close commission plus spread fits under max_round_trip_cost_pct."""
+    lim = rules.get("costs", {}).get("max_round_trip_cost_pct", 1.0)
+    bid, ask = inst.get("bid") or 0, inst.get("ask") or 0
+    spread = (ask - bid) / ((ask + bid) / 2) if bid and ask else 0.0
+    fees = commission(inst, rules, "buy") + commission(inst, rules, "sell")
+    if fees == 0:
+        return 0.0
+    if lim <= spread:
+        return float("inf")
+    return math.ceil(fees / (lim - spread) * 100 + 1) / 100  # round up to the cent, plus a cent of margin
 
 
 def min_order(inst: dict, rules: dict) -> float:

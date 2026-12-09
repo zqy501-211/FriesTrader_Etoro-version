@@ -50,7 +50,7 @@ and fee check comes from a deterministic Python script. Same inputs, same number
 close; spec `PHASE_A_TASK.md`). Places no orders.
 
 1. **Universe.** Every holding in the real and demo accounts, plus the eToro
-   watchlists. Only stocks and plain UCITS ETFs pass. Leveraged, inverse,
+   watchlists. Only stocks and the owner-approved broad index UCITS ETFs (S&P 500, MSCI World, FTSE All-World) pass. Leveraged, inverse,
    volatility and crypto ETFs, US-listed ETFs (an EU account gets those only as
    CFDs), crypto, indices, commodities and CFDs are dropped.
 2. **Data.** For each name the eToro connector gives the live bid/ask, the
@@ -71,7 +71,8 @@ open; spec `PHASE_B_TASK.md`).
    - *Stop-loss:* 3x the weekly volatility, held between 10% and 20%. It is
      measured from the average cost, and trails from the highest weekly close
      once the position is up 20%.
-   - *Take-profit:* sell 25% at +50% and another 25% at +100%.
+   - *Take-profit:* sell 25% at +50% and another 25% at +100%, within the
+     30-day turnover budget (a take-profit sale is cut or skipped once it is used).
    - *Concentration trim:* a stock above 13.5% of the account is trimmed back
      to 12%. A broad ETF above 28% is trimmed back to 25%.
    - *Thesis exit:* if Phase A says the case is broken.
@@ -130,7 +131,7 @@ fees would eat too much of the return.
 
 ## Hard rules (in code, not only in config)
 
-Stocks and plain UCITS ETFs only (eToro instrumentTypeID 5 and 6; no leveraged,
+Stocks and owner-approved broad index UCITS ETFs only (eToro instrumentTypeID 5 and 6, `hard_rules.allowed_etfs`; no leveraged,
 inverse, volatility or crypto ETFs, no crypto, indices, commodities, CFDs,
 options, futures), long only, leverage x1, every buy fully funded by cash,
 no `.RTH` extended-hours variants. Each held position's eToro
@@ -151,7 +152,8 @@ and drops any that breaks these, and loosening `risk_rules.json` cannot unlock t
 | Fees | stock ~$1.77 (EUR 1.62) to open, ~$1.14 (EUR 1.05) to close; ETFs $0; min stock trade $100; skip buys whose round-trip cost is over 3% and trims whose fee is over 3% |
 | Discretionary turnover | 25% of account per rolling 30 days |
 | Stop-loss | 3x weekly volatility, clamped 10-20%; trails from the high after +20% |
-| Take-profit | sell 25% at +50%, another 25% at +100% |
+| Take-profit | sell 25% at +50%, another 25% at +100%; capped by the 30-day turnover budget |
+| Small-account sizing | a new high-conviction stock may round up to the smallest size whose fees fit the 3% limit (~$108-115), never past 12% or any budget |
 | Portfolio drawdown | -10% from peak: no buys. -15%: raise cash to 50% |
 | Buy gates | spread <= 1%, price <= 3% above thesis price, above 40-week average, <= 10% above 10-week average, no earnings within 7 days, no re-buy within 30 days of a sale |
 

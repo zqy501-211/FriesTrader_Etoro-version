@@ -229,8 +229,19 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         fired = state["tp_fired"].get(sym, set())
         units0 = pos["units"]
         for t in R.take_profit_check(pos["avg_open_rate"], price, rules["take_profit"]["tiers"], fired):
-            add_sell(sym, units0 * t["sell_fraction"], "take_profit",
-                     f"gain {gain:.0%} >= tier {t['gain_pct']:.0%}", {"tier": t["tier"]})
+            units_tp = units0 * t["sell_fraction"]
+            detail = f"gain {gain:.0%} >= tier {t['gain_pct']:.0%}"
+            if rules["take_profit"].get("cap_by_turnover"):
+                left = alloc["max_discretionary_turnover_30d_pct"] * total - state["turnover_30d"] \
+                    - sum(o["amount_usd"] for o in orders if o["reason"] not in RISK_REASONS)
+                if units_tp * price > left:
+                    if left < R.min_order(inst, rules):
+                        rejected.append({"symbol": sym, "side": "sell", "reason":
+                                         f"take_profit skipped: 30-day turnover budget used (${max(left, 0):.2f} left)"})
+                        continue
+                    units_tp = left / price
+                    detail += f", reduced to the ${left:.2f} turnover budget left"
+            add_sell(sym, units_tp, "take_profit", detail, {"tier": t["tier"]})
         trig, trim_to = R.trim_levels(inst, rules)
         w = value[sym] / total
         if w > trig:
@@ -347,6 +358,14 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
             min_amt = max(R.min_order(inst, rules), inst.get("min_exposure") or 0)
             if not is_new:
                 min_amt = max(min_amt, alloc["min_top_up_pct_of_target"] * target)
+            # Small accounts: a new high-conviction position may round UP to the smallest size whose
+            # fees fit the cost limit, but never past the position cap or any cash/turnover/industry budget.
+            ru = alloc.get("round_up_to_economic_size") or {}
+            if ru.get("enabled") and is_new and p["conviction"] in ru.get("convictions", []):
+                up = max(min_amt, R.economic_min(inst, rules))
+                room = min(min(v for k, v in limits.items() if k != "to_target"), cap - cur)
+                if amt < up <= room:
+                    amt, binding = up, f"rounded up from ${min(target, cap) - cur:.2f} to the smallest economic size"
             if is_new and held_count >= alloc["max_positions"]:
                 rejected.append({"symbol": sym, "side": "buy", "reason": "max_positions"})
                 continue

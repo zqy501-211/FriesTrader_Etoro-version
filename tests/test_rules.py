@@ -427,5 +427,46 @@ class Security(unittest.TestCase):
                 self.assertNotIn(banned, text, f"{f.name}: {banned}")
 
 
+class ApprovedPolicyChanges(unittest.TestCase):
+    """Owner-approved 2026-12-09: economic round-up, take-profit turnover cap, ETF allowlist."""
+
+    def test_small_account_high_conviction_rounds_up(self):
+        m = {"A": inst(100, spread=0.003)}
+        plan = engine.plan_cycle(snap(1000, [], m), [prop("A", price=100.3)], RULES, [], TODAY)
+        buys = [o for o in plan["orders"] if o["side"] == "buy"]
+        self.assertEqual(len(buys), 1, plan["rejected"])
+        econ = R.economic_min(m["A"], RULES)
+        self.assertAlmostEqual(econ, 107.79, delta=0.05)  # 2.91 / (3% - 0.3%), rounded up
+        self.assertAlmostEqual(buys[0]["amount_usd"], econ, places=2)
+        self.assertLessEqual(buys[0]["amount_usd"], RULES["allocation"]["max_position_pct"] * 1000)
+        self.assertLessEqual(buys[0]["round_trip_cost_pct"], RULES["costs"]["max_round_trip_cost_pct"])
+
+    def test_medium_conviction_not_rounded_up(self):
+        m = {"A": inst(100, spread=0.003)}
+        plan = engine.plan_cycle(snap(1000, [], m), [prop("A", conviction="medium", price=100.3)], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+
+    def test_round_up_never_breaks_cap(self):
+        # $800 account: cap 12% = $96 < economic minimum -> skipped, not rounded past the cap
+        m = {"A": inst(100, spread=0.003)}
+        plan = engine.plan_cycle(snap(800, [], m), [prop("A", price=100.3)], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+
+    def test_take_profit_capped_by_turnover(self):
+        m = {"A": inst(200)}
+        log = [{"account": "paper", "stage": "fill", "symbol": "X", "side": "buy", "units": 1,
+                "amount_usd": 2450, "date": "2026-12-01", "reason": "new_position"}]
+        plan = engine.plan_cycle(snap(9000, [pos("A", 5, 100, 200)], m), [], RULES, log, TODAY)
+        tp = [o for o in plan["orders"] if o["reason"] == "take_profit"]
+        self.assertEqual(tp, [])  # 2,450 of the 2,500 budget used: $50 < $100 minimum
+        self.assertTrue(any("turnover budget used" in r["reason"] for r in plan["rejected"]))
+
+    def test_etf_allowlist(self):
+        ok = inst(100, type_id=6, name="iShares Core MSCI World UCITS ETF")
+        self.assertFalse(R.instrument_eligibility("IWDA.L", ok, RULES))
+        themed = inst(100, type_id=6, name="iShares Global Clean Energy UCITS ETF")
+        self.assertTrue(any("approved_list" in r for r in R.instrument_eligibility("INRG.L", themed, RULES)))
+
+
 if __name__ == "__main__":
     unittest.main()
