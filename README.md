@@ -22,6 +22,94 @@ rebuilt for eToro and for a very conservative, 2-5 year, low-turnover profile.
 - Python cannot call the eToro connector; Claude fetches the data each cycle
   and saves it to `data/`, then runs the scripts.
 
+## How it works
+
+The assistant runs as **two phases, once a week**. Research uses Monday's
+closing data, and the proposals use fresh prices just after Tuesday's US open,
+so trades are never based on a stale price. Once a week is deliberate: it
+keeps turnover and fees low on a 2-5 year horizon.
+
+```mermaid
+graph TD
+    ET[eToro connector, read-only] -- portfolios, quotes, weekly candles --> A[Phase A: Screen and thesis]
+    WEB[Web research] --> A
+    A -- one thesis per stock or ETF --> P[pending_proposals.jsonl]
+    P --> B[Phase B: Re-verify and plan]
+    RR[risk_rules.json] -- limits --> S[etoro_trader/*.py, deterministic risk math]
+    ET -- fresh prices at the open --> B
+    S -- orders, rejections, warnings --> B
+    B -- real account --> T[Order tickets for the owner to approve and place by hand]
+    B -- demo account --> PL[Paper ledger: simulated fills incl. spread and fees]
+    B -- every decision --> L[decision_log.jsonl, append-only]
+```
+
+Only one step involves judgment: the Phase A thesis. Every filter, size, stop
+and fee check comes from a deterministic Python script. Same inputs, same numbers.
+
+**Phase A: screen and write a thesis** (Monday ~22:22 Amsterdam, after the US
+close; spec `PHASE_A_TASK.md`). Places no orders.
+
+1. **Universe.** Every holding in the real and demo accounts, plus the eToro
+   watchlists. Only stocks and plain ETFs pass. Leveraged, inverse,
+   volatility and crypto ETFs, crypto, indices, commodities and CFDs are dropped.
+2. **Data.** For each name the eToro connector gives the live bid/ask, the
+   instrument type and industry, and about 41 weeks of weekly closes.
+3. **Thesis.** Claude researches each name on the web and writes one line to
+   `pending_proposals.jsonl`. Each line has a `direction` (`long` / `hold` /
+   `avoid` / `exit_existing`), a `conviction` (`high` / `medium` / `low`, set by
+   a fixed rubric), the thesis, what would prove it wrong, `risk_flags`, the
+   price at the time, and sources.
+
+**Phase B: re-verify and plan** (Tuesday ~15:35 Amsterdam, just after the US
+open; spec `PHASE_B_TASK.md`).
+
+1. **Refresh.** New quotes and the current portfolios from eToro.
+2. **Hard-rule check on holdings.** Anything that breaks the hard rules is
+   proposed for sale (for example a leveraged ETF or a leveraged position).
+3. **Risk sells first.**
+   - *Stop-loss:* 3x the weekly volatility, held between 10% and 20%. It is
+     measured from the average cost, and trails from the highest weekly close
+     once the position is up 20%.
+   - *Take-profit:* sell 25% at +50% and another 25% at +100%.
+   - *Concentration trim:* a stock above 13.5% of the account is trimmed back
+     to 12%. A broad ETF above 28% is trimmed back to 25%.
+   - *Thesis exit:* if Phase A says the case is broken.
+   - *Drawdown brake:* at -10% from the account's peak there are no new buys.
+     At -15% cash is raised to 50%.
+4. **Buy gate.** A candidate is skipped this week if the spread is over 1%,
+   the price has run more than 3% above the thesis price, it trades below its
+   40-week average or more than 10% above its 10-week average, earnings are
+   due within 7 days, or it was sold in the last 30 days.
+5. **Rank and size.** Candidates are ranked by conviction, then fewer risk
+   flags, then distance below their 52-week high. Size targets: high
+   conviction 10%, medium 7%. Each buy is limited by the 12% cap, the 5% cash
+   floor, 15% of the account per week, 30% per industry, 8 holdings, 2 new
+   positions per week, and 25% discretionary turnover per 30 days.
+6. **Fees.** Every order shows eToro's commission (assumed $2 to open and $2
+   to close a stock, $0 for ETFs). The smallest stock trade is $100. A buy is
+   skipped if fees plus spread would cost more than 5% of it. A small trim is
+   skipped if its fee would be more than 5% of what it brings in. Stop-loss
+   sales always go ahead.
+7. **Final hard-rule check.** `validate_order()` re-checks every order: long
+   only, x1 leverage, allowed instrument, fully funded including the fee. Any
+   order that fails is dropped.
+8. **Output.**
+   - **Real account:** a report of order tickets. **Nothing is placed.** The
+     owner approves each ticket and places it in eToro by hand. Placed trades
+     are then logged with `record-fill`, so that stops, re-entry locks and
+     turnover limits know about them.
+   - **Demo account:** the same plan is filled in a local paper ledger at
+     bid/ask with fees subtracted, to test the rules without real money.
+
+Some weeks it proposes nothing. That is expected: cash is a position too.
+
+**Example.** A $1,000 account. A stock has high conviction and passes every
+gate, so its target is 10%, which is $100. The order clears the $100 minimum,
+and fees plus spread come to about 4.5%, so it is proposed: buy $100, fee
+about $2. If the same stock were medium conviction, the target would be 7%,
+which is $70. That is under the $100 minimum, so it is skipped and the reason
+is logged.
+
 ## Hard rules (in code, not only in config)
 
 Stocks and plain ETFs only (eToro instrumentTypeID 5 and 6; no leveraged,
@@ -30,7 +118,7 @@ options, futures), long only, leverage x1, every buy fully funded by cash,
 no `.RTH` extended-hours variants. `rules.validate_order()` re-checks each order
 and drops any that breaks these, and loosening `risk_rules.json` cannot unlock them.
 
-## Conservative profile (risk_rules.json)
+## Current limits (risk_rules.json)
 
 | Rule | Value |
 |---|---|
