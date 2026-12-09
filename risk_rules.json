@@ -11,8 +11,8 @@
 
   "hard_rules": {
     "_comment": "Non-negotiable. Enforced in code by etoro_trader/rules.py validate_order(); config cannot loosen what the code also hard-codes (long-only, leverage 1, stocks only).",
-    "allowed_instrument_type_ids": [5],
-    "allowed_instrument_type_note": "eToro instrumentTypeID 5 = Stocks. 6 ETF, 10 Crypto, 4 Indices, 2 Commodity, 1 Forex, 3 CFD, 9 Options, 7 Bonds, 8 TrustFunds are all forbidden.",
+    "allowed_instrument_type_ids": [5, 6],
+    "allowed_instrument_type_note": "eToro instrumentTypeID 5 = Stocks, 6 = ETF (plain, unleveraged only). Leveraged, inverse, volatility and crypto ETFs are blocked in code. 10 Crypto, 4 Indices, 2 Commodity, 1 Forex, 3 CFD, 9 Options, 7 Bonds, 8 TrustFunds are all forbidden.",
     "allowed_directions": ["long"],
     "max_leverage": 1,
     "fully_funded_only": true,
@@ -33,6 +33,7 @@
     "cash_floor_pct": 0.05,
     "cash_floor_tolerance_pct": 0.02,
     "max_position_pct": 0.12,
+    "max_etf_position_pct": 0.25,
     "target_position_pct": {"high": 0.10, "medium": 0.07, "low": 0.0},
     "max_positions": 8,
     "max_industry_pct": 0.30,
@@ -47,7 +48,9 @@
   "concentration_trim": {
     "trigger_pct": 0.135,
     "trim_to_pct": 0.12,
-    "note": "Hysteresis: a position is trimmed back to 12% only once it drifts above 13.5%, so small moves do not cause trades."
+    "etf_trigger_pct": 0.28,
+    "etf_trim_to_pct": 0.25,
+    "note": "Hysteresis: a stock is trimmed back to 12% only once it drifts above 13.5%; a broad ETF back to 25% above 28%. Small moves do not cause trades."
   },
 
   "stop_loss": {

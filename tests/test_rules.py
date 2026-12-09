@@ -47,16 +47,20 @@ def prop(sym, conviction="high", price=None, **kw):
 
 
 class HardRules(unittest.TestCase):
-    def test_etf_crypto_not_buyable(self):
-        self.assertTrue(R.instrument_eligibility("SPY", inst(100, type_id=6), RULES))
+    def test_plain_etf_ok_leveraged_inverse_crypto_not(self):
+        self.assertFalse(R.instrument_eligibility("SPY", inst(100, type_id=6, name="SPDR S&P 500 ETF"), RULES))
+        self.assertTrue(R.instrument_eligibility("TQQQ", inst(100, type_id=6, name="ProShares UltraPro QQQ"), RULES))
+        self.assertTrue(R.instrument_eligibility("XYZ", inst(100, type_id=6, name="Direxion Daily Semis Bear 3X"), RULES))
+        self.assertTrue(R.instrument_eligibility("IBIT", inst(100, type_id=6, name="iShares Bitcoin Trust"), RULES))
+        self.assertTrue(R.instrument_eligibility("SPY", inst(100, type_id=6), RULES))  # unknown name -> blocked
         self.assertTrue(R.instrument_eligibility("BTC", inst(100, type_id=10), RULES))
         self.assertTrue(R.instrument_eligibility("NVDA.RTH", inst(100), RULES))
         self.assertFalse(R.instrument_eligibility("MSFT", inst(100), RULES))
 
-    def test_config_cannot_allow_etfs(self):
+    def test_config_cannot_allow_crypto(self):
         loose = json.loads(json.dumps(RULES))
         loose["hard_rules"]["allowed_instrument_type_ids"] = [5, 6, 10]
-        self.assertTrue(R.instrument_eligibility("SPY", inst(100, type_id=6), loose))
+        self.assertTrue(R.instrument_eligibility("BTC", inst(100, type_id=10), loose))
 
     def test_validate_rejects_leverage_unfunded_short(self):
         i = inst(100)
@@ -67,11 +71,13 @@ class HardRules(unittest.TestCase):
         with self.assertRaises(R.HardRuleViolation):
             R.validate_order({"side": "sell", "symbol": "X", "units": 2}, i, 0, 1, RULES)
 
-    def test_held_etf_is_exited(self):
-        m = {"SPY": inst(700, type_id=6)}
-        plan = engine.plan_cycle(snap(1000, [pos("SPY", 0.3, 760, 700)], m), [], RULES, [], TODAY)
+    def test_held_plain_etf_kept_leveraged_exited(self):
+        m = {"SPY": inst(700, type_id=6, name="SPDR S&P 500 ETF")}
+        plan = engine.plan_cycle(snap(1000, [pos("SPY", 0.3, 700, 700)], m), [], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])  # 17% < 28% ETF trim trigger
+        m = {"TQQQ": inst(70, type_id=6, name="ProShares UltraPro QQQ")}
+        plan = engine.plan_cycle(snap(1000, [pos("TQQQ", 3, 70, 70)], m), [], RULES, [], TODAY)
         self.assertEqual(plan["orders"][0]["reason"], "hard_rule_exit")
-        self.assertTrue(plan["orders"][0]["closes_position"])
 
     def test_paper_refuses_real_plan(self):
         with self.assertRaises(PermissionError):

@@ -143,11 +143,11 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         for t in R.take_profit_check(pos["avg_open_rate"], price, rules["take_profit"]["tiers"], fired):
             add_sell(sym, units0 * t["sell_fraction"], "take_profit",
                      f"gain {gain:.0%} >= tier {t['gain_pct']:.0%}", {"tier": t["tier"]})
-        ct = rules["concentration_trim"]
+        trig, trim_to = R.trim_levels(inst, rules)
         w = value[sym] / total
-        if w > ct["trigger_pct"]:
-            excess = value[sym] - ct["trim_to_pct"] * total
-            add_sell(sym, excess / price, "concentration_trim", f"weight {w:.1%} > {ct['trigger_pct']:.1%}")
+        if w > trig:
+            excess = value[sym] - trim_to * total
+            add_sell(sym, excess / price, "concentration_trim", f"weight {w:.1%} > {trig:.1%}")
 
     def cash_after():
         return cash + sum(o["amount_usd"] for o in orders if o["side"] == "sell") \
@@ -214,7 +214,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
             is_new = (sym not in positions or positions[sym]["units"] <= 0) and not any(
                 po["symbol"] == sym for po in snap.get("pending_orders", []))
             target = alloc["target_position_pct"][p["conviction"]] * total
-            cap = alloc["max_position_pct"] * total
+            cap = R.position_cap(inst, rules) * total
             # Pending buy orders count as if filled, so a trigger order cannot push a stock over its cap.
             pending_buy = sum(po.get("amount", 0) for po in snap.get("pending_orders", [])
                               if po["symbol"] == sym and po.get("side") == "buy")

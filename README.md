@@ -24,8 +24,9 @@ rebuilt for eToro and for a very conservative, 2-5 year, low-turnover profile.
 
 ## Hard rules (in code, not only in config)
 
-Stocks only (eToro instrumentTypeID 5: no ETFs, crypto, indices, commodities,
-CFDs, options, futures), long only, leverage x1, every buy fully funded by cash,
+Stocks and plain ETFs only (eToro instrumentTypeID 5 and 6; no leveraged,
+inverse, volatility or crypto ETFs, no crypto, indices, commodities, CFDs,
+options, futures), long only, leverage x1, every buy fully funded by cash,
 no `.RTH` extended-hours variants. `rules.validate_order()` re-checks each order
 and drops any that breaks these, and loosening `risk_rules.json` cannot unlock them.
 
@@ -34,7 +35,7 @@ and drops any that breaks these, and loosening `risk_rules.json` cannot unlock t
 | Rule | Value |
 |---|---|
 | Cash target / floor | 5-10% / 5% |
-| Max per stock | 12% (trim back to 12% above 13.5%) |
+| Max per stock / per ETF | 12% (trim above 13.5%) / 25% (trim above 28%) |
 | Target size | high conviction 10%, medium 7%, low 0% |
 | Max stocks / per industry | 8 / 30% |
 | New positions per cycle / cash deployed per cycle | 2 / 15% of account |

@@ -10,11 +10,39 @@ import statistics
 from datetime import date
 
 STOCK_TYPE_ID = 5  # eToro instrumentTypeID for Stocks
+ETF_TYPE_ID = 6    # eToro instrumentTypeID for ETFs (plain, unleveraged only)
 
 # Hard rules that code enforces regardless of what risk_rules.json says.
 HARD_MAX_LEVERAGE = 1
 HARD_ALLOWED_DIRECTIONS = ("long",)
-HARD_ALLOWED_TYPE_IDS = (STOCK_TYPE_ID,)
+HARD_ALLOWED_TYPE_IDS = (STOCK_TYPE_ID, ETF_TYPE_ID)
+
+
+# Leveraged, inverse, volatility and crypto ETFs are derivatives-like and stay forbidden,
+# whatever risk_rules.json says.
+HARD_BLOCKED_ETF_SYMBOLS = {
+    "TQQQ", "SQQQ", "QLD", "QID", "SSO", "SDS", "SPXL", "SPXS", "SPXU", "UPRO", "SH", "PSQ",
+    "SOXL", "SOXS", "TNA", "TZA", "UDOW", "SDOW", "DDM", "DXD", "LABU", "LABD", "FAS", "FAZ",
+    "TECL", "TECS", "NUGT", "DUST", "JNUG", "JDST", "UVXY", "SVXY", "VXX", "VIXY", "UVIX",
+    "SVIX", "TMF", "TMV", "TBT", "UCO", "SCO", "BOIL", "KOLD", "NVDL", "TSLL", "TSLQ", "CONL",
+    "MSTU", "MSTX", "BITX", "IBIT", "FBTC", "GBTC", "BITO", "ETHA", "ETHE", "ARKB", "BITB",
+}
+HARD_BLOCKED_ETF_NAME_WORDS = (
+    "2x", "3x", "-1x", "-2x", "-3x", "ultra", "leveraged", "inverse", "short", "bear",
+    "daily", "volatility", "vix", "bitcoin", "ether", "crypto", "option income", "covered call",
+)
+
+
+def etf_block_reason(symbol: str, name: str | None) -> str | None:
+    if symbol.upper() in HARD_BLOCKED_ETF_SYMBOLS:
+        return "leveraged_inverse_or_crypto_etf"
+    n = (name or "").lower()
+    for w in HARD_BLOCKED_ETF_NAME_WORDS:
+        if w in n:
+            return f"etf_name_suggests_{w.strip('-').replace(' ', '_')}"
+    if not name:
+        return "etf_name_unknown (needed to rule out leveraged/inverse ETFs)"
+    return None
 
 
 class HardRuleViolation(Exception):
@@ -30,7 +58,11 @@ def instrument_eligibility(symbol: str, inst: dict, rules: dict) -> list[str]:
     type_id = inst.get("type_id")
     allowed = set(hr["allowed_instrument_type_ids"]) & set(HARD_ALLOWED_TYPE_IDS)
     if type_id not in allowed:
-        reasons.append(f"instrument_type_{type_id}_not_allowed (stocks only)")
+        reasons.append(f"instrument_type_{type_id}_not_allowed (stocks and plain ETFs only)")
+    elif type_id == ETF_TYPE_ID:
+        why = etf_block_reason(symbol, inst.get("name"))
+        if why:
+            reasons.append(why)
     if symbol in hr.get("blocked_symbols", []):
         reasons.append("blocked_symbol")
     if hr.get("block_extended_hours_variants"):
@@ -50,7 +82,11 @@ def holding_violations(pos: dict, inst: dict | None, rules: dict) -> list[str]:
     out = []
     type_id = (inst or {}).get("type_id", pos.get("type_id"))
     if type_id is not None and type_id not in HARD_ALLOWED_TYPE_IDS:
-        out.append(f"holds_non_stock_type_{type_id}")
+        out.append(f"holds_forbidden_type_{type_id}")
+    elif type_id == ETF_TYPE_ID:
+        why = etf_block_reason(pos["symbol"], (inst or {}).get("name"))
+        if why:
+            out.append(why)
     if (pos.get("leverage") or 1) > HARD_MAX_LEVERAGE:
         out.append(f"leverage_{pos.get('leverage')}")
     if pos.get("direction", "long") not in HARD_ALLOWED_DIRECTIONS:
@@ -174,6 +210,21 @@ def entry_gate(sym: str, inst: dict, proposal: dict, today: date, last_sell_date
 
 
 CONVICTION_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def position_cap(inst: dict, rules: dict) -> float:
+    """Max weight for one holding. Broad ETFs may have their own (higher) cap."""
+    a = rules["allocation"]
+    if inst.get("type_id") == ETF_TYPE_ID:
+        return a.get("max_etf_position_pct", a["max_position_pct"])
+    return a["max_position_pct"]
+
+
+def trim_levels(inst: dict, rules: dict) -> tuple[float, float]:
+    ct = rules["concentration_trim"]
+    if inst.get("type_id") == ETF_TYPE_ID and "etf_trigger_pct" in ct:
+        return ct["etf_trigger_pct"], ct["etf_trim_to_pct"]
+    return ct["trigger_pct"], ct["trim_to_pct"]
 
 
 def rank_key(p: dict):
