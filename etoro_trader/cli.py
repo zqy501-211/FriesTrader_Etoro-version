@@ -43,7 +43,7 @@ def report_md(plan: dict) -> str:
     acct = {"real": "REAL account (proposal only)", "paper": "Demo paper ledger"}.get(plan["account"], plan["account"])
     L = [f"# Cycle {plan['date']}: {acct}", "",
          f"Value ${plan['total_value']:,.2f}. Cash {plan['cash_pct_before']:.1%} now, "
-         f"{plan['cash_pct_after']:.1%} after this plan (target 30-40%).",
+         f"{plan['cash_pct_after']:.1%} after this plan (target 5-10%).",
          f"Drawdown from high-water mark {plan['drawdown_from_hwm']:.1%} (status: {plan['status']}).", ""]
     L.append("## Orders")
     if not plan["orders"]:

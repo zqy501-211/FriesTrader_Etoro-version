@@ -33,7 +33,7 @@ and drops any that breaks these, and loosening `risk_rules.json` cannot unlock t
 
 | Rule | Value |
 |---|---|
-| Cash target / floor | 30-40% / 30% |
+| Cash target / floor | 5-10% / 5% |
 | Max per stock | 12% (trim back to 12% above 13.5%) |
 | Target size | high conviction 10%, medium 7%, low 0% |
 | Max stocks / per industry | 8 / 30% |

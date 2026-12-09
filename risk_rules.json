@@ -28,10 +28,10 @@
   },
 
   "allocation": {
-    "cash_target_min_pct": 0.30,
-    "cash_target_max_pct": 0.40,
-    "cash_floor_pct": 0.30,
-    "cash_floor_tolerance_pct": 0.05,
+    "cash_target_min_pct": 0.05,
+    "cash_target_max_pct": 0.10,
+    "cash_floor_pct": 0.05,
+    "cash_floor_tolerance_pct": 0.02,
     "max_position_pct": 0.12,
     "target_position_pct": {"high": 0.10, "medium": 0.07, "low": 0.0},
     "max_positions": 8,

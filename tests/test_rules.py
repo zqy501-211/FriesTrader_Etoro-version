@@ -119,11 +119,11 @@ class Buying(unittest.TestCase):
         buys = [o for o in plan["orders"] if o["side"] == "buy"]
         self.assertEqual(len(buys), 2)  # max_new_positions_per_cycle
         self.assertLessEqual(sum(o["amount_usd"] for o in buys), 1500 + 1e-6)  # 15% deploy budget
-        self.assertGreaterEqual(plan["cash_pct_after"], 0.30)
+        self.assertGreaterEqual(plan["cash_pct_after"], RULES["allocation"]["cash_floor_pct"])
 
     def test_no_buy_below_cash_floor(self):
         m = {"A": inst(100, iid=1), "B": inst(100, iid=2, industry=9)}
-        plan = engine.plan_cycle(snap(3000, [pos("A", 70, 100, 100, instrument_id=1)], m),
+        plan = engine.plan_cycle(snap(400, [pos("A", 96, 100, 100, instrument_id=1)], m),
                                  [prop("B", price=100)], RULES, [], TODAY)
         self.assertFalse([o for o in plan["orders"] if o["side"] == "buy"])
 
