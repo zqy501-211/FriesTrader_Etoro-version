@@ -248,6 +248,14 @@ def entry_gate(sym: str, inst: dict, proposal: dict, today: date, last_sell_date
 CONVICTION_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
+def target_pct(inst: dict, conviction: str, rules: dict) -> float:
+    """Target weight for a buy. A broad UCITS ETF can be a larger core holding than a single stock."""
+    alloc = rules["allocation"]
+    if inst.get("type_id") == ETF_TYPE_ID and "target_etf_position_pct" in alloc:
+        return alloc["target_etf_position_pct"].get(conviction, 0)
+    return alloc["target_position_pct"].get(conviction, 0)
+
+
 def position_cap(inst: dict, rules: dict) -> float:
     """Max weight for one holding. Broad ETFs may have their own (higher) cap."""
     a = rules["allocation"]

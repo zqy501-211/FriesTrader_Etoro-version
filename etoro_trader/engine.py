@@ -199,7 +199,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         for sym in order_:
             if need <= 1:
                 break
-            target = alloc["target_position_pct"].get(conviction_of(sym), 0) * total
+            target = R.target_pct(mkt[sym], conviction_of(sym), rules) * total
             room = value[sym] - (target if reason == "restore_cash_floor" else 0)
             take = min(room, need)
             if take >= R.min_order(mkt[sym], rules):
@@ -245,7 +245,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
                 continue
             is_new = (sym not in positions or positions[sym]["units"] <= 0) and not any(
                 po["symbol"] == sym for po in snap.get("pending_orders", []))
-            target = alloc["target_position_pct"][p["conviction"]] * total
+            target = R.target_pct(inst, p["conviction"], rules) * total
             cap = R.position_cap(inst, rules) * total
             # Pending buy orders count as if filled, so a trigger order cannot push a stock over its cap.
             pending_buy = sum(po.get("amount", 0) for po in snap.get("pending_orders", [])

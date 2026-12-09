@@ -85,7 +85,7 @@ open; spec `PHASE_B_TASK.md`).
    due within 7 days, or it was sold in the last 30 days.
 5. **Rank and size.** Candidates are ranked by conviction, then fewer risk
    flags, then distance below their 52-week high. Size targets: high
-   conviction 10%, medium 7%. Each buy is limited by the 12% cap, the 5% cash
+   conviction 10%, medium 7% for a stock; a broad UCITS ETF can be a core holding of 20% (high) or 10% (medium). Each buy is limited by the 12% cap, the 5% cash
    floor, 15% of the account per week, 30% per industry (pending buy orders
    count), 8 holdings, 2 new positions per week, and 25% discretionary turnover
    per 30 days. Buys are paid only from cash already in the account: money from
@@ -139,6 +139,7 @@ and drops any that breaks these, and loosening `risk_rules.json` cannot unlock t
 |---|---|
 | Cash target / floor | 5-10% / 5% |
 | Max per stock / per ETF | 12% (trim above 13.5%) / 25% (trim above 28%) |
+| Target size (high / medium conviction) | stock 10% / 7%; broad UCITS ETF 20% / 10% |
 | Target size | high conviction 10%, medium 7%, low 0% |
 | Max stocks / per industry | 8 / 30% |
 | New positions per cycle / cash deployed per cycle | 2 / 15% of account |

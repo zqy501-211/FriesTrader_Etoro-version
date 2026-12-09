@@ -272,5 +272,11 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(snapshot.settlement_by_instrument(raw), {3000: [0], 1003: [1]})
 
 
+    def test_broad_ucits_etf_sized_as_core(self):
+        m = {"CSPX.L": inst(100, type_id=6, name="iShares Core S&P 500 UCITS ETF")}
+        self.assertEqual(R.target_pct(m["CSPX.L"], "high", RULES), RULES["allocation"]["target_etf_position_pct"]["high"])
+        self.assertEqual(R.target_pct(inst(100), "high", RULES), RULES["allocation"]["target_position_pct"]["high"])
+
+
 if __name__ == "__main__":
     unittest.main()
