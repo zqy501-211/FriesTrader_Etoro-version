@@ -77,6 +77,12 @@ def instrument_eligibility(symbol: str, inst: dict, rules: dict) -> list[str]:
                 reasons.append("extended_hours_variant")
     if inst.get("allow_open") is False:
         reasons.append("etoro_disallows_open")
+    if hr.get("require_real_settlement", True):
+        st = inst.get("long_x1_settlement")
+        if st is None:
+            reasons.append("settlement_unknown (eligibility not fetched; fail closed)")
+        elif str(st).lower() != "real":
+            reasons.append(f"long_x1_offered_as_{str(st).lower()}_not_real_shares")
     levs = inst.get("allowed_leverages_long")
     if levs is None:
         reasons.append("leverage_info_missing (fail closed)")
@@ -115,6 +121,9 @@ def validate_order(order: dict, inst: dict, cash_available: float, held_units: f
         raise HardRuleViolation("leverage must be 1")
     if order.get("order_kind", "market") not in ("market", "limit"):
         raise HardRuleViolation(f"order kind {order.get('order_kind')} not allowed")
+    for k in ("amount_usd", "units", "est_fee_usd", "est_price"):
+        if k in order and not is_num(order[k], min_value=0):
+            raise HardRuleViolation(f"{k} is not a finite non-negative number: {order[k]!r}")
     if side == "buy":
         reasons = instrument_eligibility(order["symbol"], inst, rules)
         if reasons:
@@ -182,6 +191,48 @@ def take_profit_check(avg_cost: float, price: float, tiers: list[dict], fired: s
     return out
 
 
+def is_num(x, min_value=None) -> bool:
+    """True for a real, finite number (not bool, not NaN/inf), optionally >= min_value."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    if not math.isfinite(x):
+        return False
+    return min_value is None or x >= min_value
+
+
+def parse_ts(s):
+    """ISO timestamp (Z or offset) -> aware datetime, else None."""
+    from datetime import datetime, timezone
+    if not isinstance(s, str):
+        return None
+    try:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+REQUIRED_FUNDAMENTALS = ("revenue_growth", "fcf_margin", "net_debt_to_ebitda", "roic", "valuation")
+
+
+def research_gaps(proposal: dict, inst: dict) -> list[str]:
+    """A long thesis must carry checkable research (Phase A spec). Missing parts block the buy."""
+    out = []
+    if not str(proposal.get("invalidation") or "").strip():
+        out.append("invalidation")
+    src = proposal.get("sources")
+    if not isinstance(src, list) or not src:
+        out.append("sources")
+    sc = proposal.get("scenarios")
+    if not isinstance(sc, dict) or not all(is_num((sc.get(k) or {}).get("price"), 0) for k in ("bull", "base", "bear")):
+        out.append("bull_base_bear_prices")
+    if inst.get("type_id") != ETF_TYPE_ID:  # an index ETF has no single-company fundamentals
+        f = proposal.get("fundamentals")
+        if not isinstance(f, dict) or any(f.get(k) in (None, "") for k in REQUIRED_FUNDAMENTALS):
+            out.append("fundamentals")
+    return out
+
+
 def parse_date(s) -> date | None:
     """YYYY-MM-DD (or an ISO timestamp) -> date. Anything else -> None."""
     if not isinstance(s, str):
@@ -202,10 +253,20 @@ def valid_quote(bid, ask) -> bool:
 
 
 def entry_gate(sym: str, inst: dict, proposal: dict, today: date, last_sell_date: date | None,
-               rules: dict) -> list[str]:
-    """Reasons to skip a buy this cycle. Empty = pass."""
+               rules: dict, now=None) -> list[str]:
+    """Reasons to skip a buy this cycle. Empty = pass. `now` = snapshot time (aware datetime)."""
     g = rules["entry_gate"]
     reasons = list(instrument_eligibility(sym, inst, rules))
+    max_age = g.get("max_quote_age_minutes")
+    if max_age is not None:
+        qt = parse_ts(inst.get("quote_as_of"))
+        if qt is None or now is None:
+            reasons.append("quote_time_missing (fail closed)")
+        elif (now - qt).total_seconds() > max_age * 60:
+            reasons.append(f"quote_stale_{int((now - qt).total_seconds() // 60)}min")
+    gaps = research_gaps(proposal, inst)
+    if gaps:
+        reasons.append("thesis_incomplete: missing " + ", ".join(gaps))
     bid, ask = inst.get("bid"), inst.get("ask")
     if not valid_quote(bid, ask):
         return reasons + ["no_valid_live_quote"]

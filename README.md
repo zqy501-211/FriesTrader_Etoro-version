@@ -43,7 +43,7 @@ graph TD
     B -- every decision --> L[decision_log.jsonl, append-only]
 ```
 
-Only one step involves judgment: the Phase A thesis. Every filter, size, stop
+Only one step involves judgment: the Phase A thesis. Its conviction level is a label from a fixed rubric, not a calibrated probability of success. Every filter, size, stop
 and fee check comes from a deterministic Python script. Same inputs, same numbers.
 
 **Phase A: screen and write a thesis** (Monday ~22:22 Amsterdam, after the US
@@ -76,9 +76,10 @@ open; spec `PHASE_B_TASK.md`).
      to 12%. A broad ETF above 28% is trimmed back to 25%.
    - *Thesis exit:* if Phase A says the case is broken.
    - *Drawdown brake:* at -10% from the account's peak there are no new buys.
-     At -15% cash is raised to 50%. Deposits and withdrawals are recorded with
-     `record-cashflow` and move the peak by the same amount, so taking money
-     out never looks like a loss.
+     At -15% cash is raised to 50%. The drawdown is measured on a unitized NAV
+     (as funds do): a deposit or withdrawal, recorded with `record-cashflow`,
+     buys or redeems units at that moment's price, so moving money never looks
+     like a gain or a loss.
 4. **Buy gate.** A candidate is skipped this week if the spread is over 1%,
    the price has run more than 3% above the thesis price, it trades below its
    40-week average or more than 10% above its 10-week average, earnings are
@@ -88,7 +89,7 @@ open; spec `PHASE_B_TASK.md`).
    conviction 10%, medium 7% for a stock; a broad UCITS ETF can be a core holding of 20% (high) or 10% (medium). Each buy is limited by the 12% cap, the 5% cash
    floor, 15% of the account per week, 30% per industry (pending buy orders
    count), 8 holdings, 2 new positions per week, and 25% discretionary turnover
-   per 30 days. Buys are paid only from cash already in the account: money from
+   per 30 days (pending buys in new names take a slot). Buys are paid only from cash already in the account: money from
    a sale proposed in the same week is not spent until the sale has filled, and
    the buy fee is kept on top of the 5% cash floor.
 6. **Fees.** Every order shows eToro's commission, as eToro's order screen
@@ -98,9 +99,13 @@ open; spec `PHASE_B_TASK.md`).
    means stock buys of about $110 or more. A small trim is skipped if its fee
    would be more than 3% of what it brings in. Stop-loss sales always go ahead.
 7. **Missing data blocks, it never passes.** A buy is skipped if eToro gives
-   no leverage information, no valid bid/ask, or the thesis has no valid date.
-   If any holding lacks price data, its stop-loss cannot be checked, so the
-   whole cycle proposes no buys until the data is fetched.
+   no leverage information, no valid bid/ask, a quote older than 60 minutes,
+   or does not offer long x1 as real shares (`settlementType` from eToro's
+   eligibility check), or if the thesis has no valid date, fundamentals, bull/
+   base/bear prices, invalidation or sources. Non-finite or negative numbers
+   stop the run. If any holding lacks price data, its stop-loss cannot be
+   checked, so the whole cycle proposes no buys until the data is fetched. A
+   symbol with a sell/close order already pending in eToro gets no new order.
 8. **Final hard-rule check.** `validate_order()` re-checks every order: long
    only, x1 leverage, allowed instrument, fully funded including the fee. Any
    order that fails is dropped.
@@ -182,7 +187,8 @@ python3 -m etoro_trader.cli plan --snapshot data/real/snapshot.json          # r
 python3 -m etoro_trader.cli seed-paper --demo-snapshot data/demo/snapshot.json  # once
 python3 -m etoro_trader.cli paper-cycle                                       # demo paper trading
 python3 -m etoro_trader.cli record-fill --symbol TSM --side sell --units 0.449 --price 341.15 --reason concentration_trim
-python3 -m etoro_trader.cli record-cashflow --amount -200 --note "withdrawal"   # + deposit, - withdrawal
+python3 -m etoro_trader.cli record-cashflow --amount -200 --account-value 800   # + deposit, - withdrawal
+python3 -m etoro_trader.cli verify-rules --reference approved_rules.json        # rules unchanged vs GitHub main
 ```
 
 One cycle per account per day (`--force` overrides). After you place an approved

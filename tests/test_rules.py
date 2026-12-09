@@ -21,14 +21,15 @@ def weekly(price, n=52, drift=0.003, wiggle=0.02):
 def inst(price, type_id=5, iid=1, industry=8, spread=0.001, **kw):
     d = {"instrument_id": iid, "type_id": type_id, "industry_id": industry,
          "bid": price, "ask": round(price * (1 + spread), 4), "allow_open": True, "min_exposure": 10,
-         "allowed_leverages_long": [1, 2, 5], "weekly": weekly(price), "next_earnings_date": None}
+         "allowed_leverages_long": [1, 2, 5], "weekly": weekly(price), "next_earnings_date": None,
+         "long_x1_settlement": "real", "quote_as_of": "2026-12-09T15:00:00Z"}
     d.update(kw)
     return d
 
 
 def snap(cash, positions, market, account="paper"):
     total = cash + sum(p["value"] for p in positions)
-    return {"account": account, "as_of": "t", "total_value": total, "cash_available": cash,
+    return {"account": account, "as_of": "2026-12-09T15:30:00Z", "total_value": total, "cash_available": cash,
             "positions": positions, "pending_orders": [], "market": market}
 
 
@@ -41,7 +42,11 @@ def pos(sym, units, cost, price, **kw):
 
 def prop(sym, conviction="high", price=None, **kw):
     d = {"symbol": sym, "date": "2026-12-08", "direction": "long", "conviction": conviction,
-         "thesis": "t", "invalidation": "i", "risk_flags": [], "thesis_price": price}
+         "thesis": "t", "invalidation": "i", "risk_flags": [], "thesis_price": price,
+         "sources": ["https://example.com/10-K"],
+         "fundamentals": {"revenue_growth": 0.1, "fcf_margin": 0.2, "net_debt_to_ebitda": 0.5,
+                          "roic": 0.15, "valuation": "forward P/E 20"},
+         "scenarios": {"bull": {"price": 130}, "base": {"price": 110}, "bear": {"price": 80}}}
     d.update(kw)
     return d
 
@@ -276,6 +281,150 @@ class ReviewFixes(unittest.TestCase):
         m = {"CSPX.L": inst(100, type_id=6, name="iShares Core S&P 500 UCITS ETF")}
         self.assertEqual(R.target_pct(m["CSPX.L"], "high", RULES), RULES["allocation"]["target_etf_position_pct"]["high"])
         self.assertEqual(R.target_pct(inst(100), "high", RULES), RULES["allocation"]["target_position_pct"]["high"])
+
+
+class SecondReviewRegressions(unittest.TestCase):
+    """One test per defect confirmed in docs/review-2-response.md."""
+
+    def test_buy_needs_real_settlement_offer(self):
+        self.assertIn("long_x1_offered_as_cfd_not_real_shares",
+                      R.instrument_eligibility("SPY", inst(100, long_x1_settlement="cfd"), RULES))
+        self.assertTrue(any("settlement_unknown" in r for r in
+                            R.instrument_eligibility("A", inst(100, long_x1_settlement=None), RULES)))
+
+    def test_stale_or_missing_quote_time_blocks_buy(self):
+        now = R.parse_ts("2026-12-09T15:30:00Z")
+        old = R.entry_gate("A", inst(100, quote_as_of="2026-12-09T13:00:00Z"), prop("A", price=100), TODAY, None, RULES, now)
+        self.assertTrue(any(r.startswith("quote_stale") for r in old))
+        none = R.entry_gate("A", inst(100, quote_as_of=None), prop("A", price=100), TODAY, None, RULES, now)
+        self.assertTrue(any("quote_time_missing" in r for r in none))
+
+    def test_incomplete_research_blocks_buy(self):
+        now = R.parse_ts("2026-12-09T15:30:00Z")
+        for k in ("sources", "fundamentals", "scenarios", "invalidation"):
+            why = R.entry_gate("A", inst(100), prop("A", price=100, **{k: None}), TODAY, None, RULES, now)
+            self.assertTrue(any("thesis_incomplete" in r for r in why), k)
+        etf = inst(100, type_id=6, name="iShares Core S&P 500 UCITS ETF")
+        why = R.entry_gate("CSPX.L", etf, prop("CSPX.L", price=100, fundamentals=None), TODAY, None, RULES, now)
+        self.assertFalse(any("thesis_incomplete" in r for r in why))  # ETFs need no company fundamentals
+
+    def test_bad_numbers_rejected_at_input_and_order(self):
+        for bad in ({"total_value": float("nan")}, {"total_value": -5}, {"cash_available": float("inf")},
+                    {"as_of": "yesterday"}):
+            s = snap(1000, [], {"A": inst(100)}); s.update(bad)
+            with self.assertRaises(ValueError):
+                engine.plan_cycle(s, [], RULES, [], TODAY)
+        s = snap(1000, [pos("A", -1, 100, 100)], {"A": inst(100)})
+        with self.assertRaises(ValueError):
+            engine.plan_cycle(s, [], RULES, [], TODAY)
+        s = snap(1000, [pos("A", 1, 100, 100, opened="12/01/2026")], {"A": inst(100)})
+        with self.assertRaises(ValueError):
+            engine.plan_cycle(s, [], RULES, [], TODAY)
+        neg = json.loads(json.dumps(RULES)); neg["costs"]["stock_commission_open_usd"] = -1
+        with self.assertRaises(ValueError):
+            engine.plan_cycle(snap(1000, [], {"A": inst(100)}), [], neg, [], TODAY)
+        with self.assertRaises(R.HardRuleViolation):
+            R.validate_order({"side": "buy", "symbol": "A", "amount_usd": float("nan")}, inst(100), 1000, 0, RULES)
+
+    def test_unitized_nav_withdrawal_in_drawdown(self):
+        # peak 10,000, value 9,000 (-10%), then 3,000 withdrawn -> 6,000. Still -10%, not -14.3%.
+        log = [{"account": "paper", "stage": "cycle", "total_value": 10000},
+               {"account": "paper", "stage": "cycle", "total_value": 9000},
+               {"account": "paper", "stage": "cash_flow", "amount_usd": -3000, "account_value": 6000}]
+        plan = engine.plan_cycle(snap(6000, [], {"A": inst(100)}), [], RULES, log, TODAY)
+        self.assertAlmostEqual(plan["drawdown_from_hwm"], 0.10, places=4)
+
+    def test_unitized_nav_deposit_does_not_hide_loss(self):
+        log = [{"account": "paper", "stage": "cycle", "total_value": 10000},
+               {"account": "paper", "stage": "cycle", "total_value": 8800},
+               {"account": "paper", "stage": "cash_flow", "amount_usd": 5000, "account_value": 13800}]
+        plan = engine.plan_cycle(snap(13800, [], {"A": inst(100)}), [], RULES, log, TODAY)
+        self.assertAlmostEqual(plan["drawdown_from_hwm"], 0.12, places=4)
+        self.assertEqual(plan["status"], "halt_new_buys")
+
+    def test_pending_new_buys_use_position_slots(self):
+        m = {f"H{i}": inst(100, iid=10 + i, industry=10 + i) for i in range(7)}
+        m["Z"] = inst(100, iid=50, industry=50); m["B"] = inst(100, iid=51, industry=51)
+        held = [pos(f"H{i}", 5, 100, 100, instrument_id=10 + i) for i in range(7)]
+        s = snap(6500, held, m)
+        s["pending_orders"] = [{"symbol": "Z", "side": "buy", "amount": 100, "leverage": 1}]
+        plan = engine.plan_cycle(s, [prop("B", price=100)], RULES, [], TODAY)
+        self.assertIn({"symbol": "B", "side": "buy", "reason": "max_positions"}, plan["rejected"])
+
+    def test_no_duplicate_sell_while_close_pending(self):
+        m = {"A": inst(70)}
+        s = snap(9000, [pos("A", 10, 100, 70)], m)  # -30%: stop-loss would fire
+        s["pending_orders"] = [{"symbol": "A", "side": "sell", "amount": 0, "leverage": 1}]
+        plan = engine.plan_cycle(s, [prop("A", price=70)], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+        self.assertTrue(any("already pending" in r["reason"] for r in plan["rejected"]))
+
+    def test_defensive_cash_uses_net_proceeds(self):
+        # cash 1% of 10,000; one big holding over target: sell enough that NET cash reaches the 5% floor
+        m = {"A": inst(100, iid=1, industry=1)}
+        plan = engine.plan_cycle(snap(100, [pos("A", 99, 100, 100)], m), [], RULES, [], TODAY)
+        self.assertGreaterEqual(plan["cash_after"], RULES["allocation"]["cash_floor_pct"] * 10000 - 1)
+
+    def test_defensive_shortfall_reported(self):
+        # all holdings at/below target: floor cannot be restored -> explicit warning with the dollar gap
+        m = {f"H{i}": inst(100, iid=10 + i, industry=10 + i) for i in range(10)}
+        held = [pos(f"H{i}", 0.99, 100, 100, instrument_id=10 + i) for i in range(10)]  # 9.9% each
+        s = snap(10, held, m)
+        props_ = [prop(f"H{i}", conviction="high", price=100) for i in range(10)]
+        plan = engine.plan_cycle(s, props_, RULES, [], TODAY)
+        self.assertTrue(any(w.startswith("Cash target NOT reached") for w in plan["warnings"]))
+
+    def test_reconcile_warns_on_unlogged_fill(self):
+        log = [{"account": "paper", "stage": "cycle", "total_value": 1000, "positions": {"A": 5.0}}]
+        plan = engine.plan_cycle(snap(800, [pos("A", 2.0, 100, 100)], {"A": inst(100)}), [], RULES, log, TODAY)
+        self.assertTrue(any(w.startswith("Reconcile A") for w in plan["warnings"]))
+        log.append({"account": "paper", "stage": "fill", "symbol": "A", "side": "sell", "units": 3.0,
+                    "date": "2026-12-09", "reason": "concentration_trim"})
+        plan = engine.plan_cycle(snap(800, [pos("A", 2.0, 100, 100)], {"A": inst(100)}), [], RULES, log, TODAY)
+        self.assertFalse(any(w.startswith("Reconcile") for w in plan["warnings"]))
+
+
+class Security(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def tracked(self):
+        import subprocess
+        try:
+            out = subprocess.run(["git", "ls-files"], cwd=self.ROOT, capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("not a git checkout")
+        return [l for l in out.splitlines() if l]
+
+    def test_no_account_data_tracked(self):
+        for f in self.tracked():
+            self.assertFalse(f.startswith(("data/", "out/")) or f.endswith(".jsonl") or "ledger" in f, f)
+
+    def test_no_position_or_order_ids_in_tracked_files(self):
+        import re
+        for f in self.tracked():
+            if f.startswith("tests/") or not f.endswith((".py", ".md", ".json")):
+                continue
+            text = (self.ROOT / f).read_text(errors="ignore")
+            self.assertIsNone(re.search(r"(?<![\d.])\d{10}(?![\d.])", text), f)
+
+    def test_verify_rules_detects_change(self):
+        import tempfile
+        from etoro_trader import cli
+        with tempfile.TemporaryDirectory() as d:
+            ref = Path(d) / "ref.json"
+            changed = json.loads(json.dumps(RULES)); changed["profile"]["owner"] = "someone"
+            ref.write_text(json.dumps(changed))
+            cli.main(["--rules", str(self.ROOT / "risk_rules.json"), "verify-rules", "--reference", str(ref)])  # owner ignored
+            changed["allocation"]["max_position_pct"] = 0.5
+            ref.write_text(json.dumps(changed))
+            with self.assertRaises(SystemExit):
+                cli.main(["--rules", str(self.ROOT / "risk_rules.json"), "verify-rules", "--reference", str(ref)])
+
+    def test_code_has_no_order_or_network_path(self):
+        for f in (self.ROOT / "etoro_trader").glob("*.py"):
+            text = f.read_text()
+            for banned in ("import requests", "urllib", "http.client", "socket", "place_order", "open_position"):
+                self.assertNotIn(banned, text, f"{f.name}: {banned}")
 
 
 if __name__ == "__main__":

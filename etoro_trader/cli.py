@@ -60,6 +60,8 @@ def report_md(plan: dict) -> str:
                 L.append(f"   Thesis: {o['thesis']}")
             if o.get("invalidation"):
                 L.append(f"   Wrong if: {o['invalidation']}")
+            L.append("   Before you press Open: check eToro's order screen says x1 and is NOT marked CFD. "
+                     "eToro offers this as real shares, but only the filled position proves it.")
     if plan["orders"]:
         L.append(f"Estimated eToro fees for these orders: ${plan.get('est_fees_usd', 0):.2f}.")
     if plan["account"] == "real" and plan["orders"]:
@@ -88,6 +90,7 @@ def report_md(plan: dict) -> str:
 def cmd_snapshot(a):
     raw = load(a.positions_raw) if a.positions_raw else None
     snap = snapshot.from_etoro_portfolio(a.account, load(a.portfolio), load(a.market), raw)
+    engine.validate_inputs(snap, load(a.rules))  # reject malformed data at ingestion too
     dump(snap, a.out)
     print(f"wrote {a.out}")
 
@@ -115,7 +118,8 @@ def _plan(snap, a):
     ts = now()
     entries = [{"ts": ts, "date": plan["date"], "account": plan["account"], "stage": "cycle",
                 "total_value": plan["total_value"], "cash_pct": plan["cash_pct_before"],
-                "status": plan["status"], "drawdown": plan["drawdown_from_hwm"]}]
+                "status": plan["status"], "drawdown": plan["drawdown_from_hwm"],
+                "positions": {p["symbol"]: p["units"] for p in snap["positions"]}}]
     for o in plan["orders"]:
         entries.append({"ts": ts, "date": plan["date"], "account": plan["account"],
                         "stage": "proposal" if plan["account"] == "real" else "order", **o})
@@ -163,10 +167,31 @@ def cmd_record_cashflow(a):
     rule does not mistake moving money for a gain or a loss."""
     if a.amount == 0:
         sys.exit("amount must be non-zero: + for a deposit, - for a withdrawal")
+    if a.account_value <= 0:
+        sys.exit("--account-value must be the eToro total value right after the deposit/withdrawal")
     e = {"ts": now(), "date": a.date or date.today().isoformat(), "account": a.account,
-         "stage": "cash_flow", "amount_usd": round(a.amount, 2), "note": a.note or ""}
+         "stage": "cash_flow", "amount_usd": round(a.amount, 2), "account_value": round(a.account_value, 2),
+         "note": a.note or ""}
     append_log([e], a.log)
     print(json.dumps(e))
+
+
+def canonical_rules(d: dict) -> str:
+    """risk_rules.json without the owner's name, as canonical JSON (for comparing copies)."""
+    d = json.loads(json.dumps(d))
+    d.get("profile", {}).pop("owner", None)
+    return json.dumps(d, sort_keys=True, separators=(",", ":"))
+
+
+def cmd_verify_rules(a):
+    """Compare the local risk_rules.json with an approved reference copy (e.g. GitHub main).
+    Exit 1 on any difference, so a run can stop before planning with altered rules."""
+    import hashlib
+    mine, ref = canonical_rules(load(a.rules)), canonical_rules(load(a.reference))
+    h1, h2 = (hashlib.sha256(x.encode()).hexdigest() for x in (mine, ref))
+    if h1 != h2:
+        sys.exit(f"RULES MISMATCH: local {h1[:12]} != approved {h2[:12]}. Do not plan; tell the owner.")
+    print(f"rules verified: sha256 {h1[:12]} matches the approved copy")
 
 
 def main(argv=None):
@@ -215,10 +240,16 @@ def main(argv=None):
 
     s = sub.add_parser("record-cashflow")
     s.add_argument("--amount", type=float, required=True, help="+ deposit, - withdrawal (USD)")
+    s.add_argument("--account-value", type=float, required=True,
+                   help="eToro total value right after the flow (for the unitized NAV)")
     s.add_argument("--account", default="real", choices=["real", "paper"])
     s.add_argument("--date")
     s.add_argument("--note")
     s.set_defaults(fn=cmd_record_cashflow)
+
+    s = sub.add_parser("verify-rules")
+    s.add_argument("--reference", required=True, help="approved risk_rules.json, e.g. fetched from GitHub main")
+    s.set_defaults(fn=cmd_verify_rules)
 
     a = p.parse_args(argv)
     a.fn(a)

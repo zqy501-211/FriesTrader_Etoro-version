@@ -19,6 +19,8 @@
     "blocked_symbols": [],
     "block_extended_hours_variants": true,
     "extended_hours_suffixes": [".RTH"],
+    "require_real_settlement": true,
+    "require_real_settlement_note": "A buy needs eToro eligibility (POST /api/v2/trading/info/eligibility) to offer long x1 as settlementType real; missing = blocked.",
     "require_ucits_etfs": true,
     "require_ucits_etfs_note": "EU accounts get US-listed ETFs (SPY, QQQ...) only as CFDs. Only ETFs with UCITS in the name may be bought; a held position eToro reports as a CFD (settlementTypeID 0) is proposed for sale."
   },
@@ -93,6 +95,7 @@
   },
 
   "entry_gate": {
+    "max_quote_age_minutes": 60,
     "max_spread_pct": 0.01,
     "max_price_gap_vs_thesis_pct": 0.03,
     "trend_filter_enabled": true,
