@@ -1,0 +1,186 @@
+"""Deterministic risk math. Pure functions, stdlib only.
+
+Every number that decides a trade comes from here, never from prose.
+Same inputs always give the same outputs.
+"""
+from __future__ import annotations
+
+import math
+import statistics
+from datetime import date
+
+STOCK_TYPE_ID = 5  # eToro instrumentTypeID for Stocks
+
+# Hard rules that code enforces regardless of what risk_rules.json says.
+HARD_MAX_LEVERAGE = 1
+HARD_ALLOWED_DIRECTIONS = ("long",)
+HARD_ALLOWED_TYPE_IDS = (STOCK_TYPE_ID,)
+
+
+class HardRuleViolation(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- eligibility
+
+def instrument_eligibility(symbol: str, inst: dict, rules: dict) -> list[str]:
+    """Reasons an instrument may NOT be bought. Empty list = eligible."""
+    hr = rules["hard_rules"]
+    reasons = []
+    type_id = inst.get("type_id")
+    allowed = set(hr["allowed_instrument_type_ids"]) & set(HARD_ALLOWED_TYPE_IDS)
+    if type_id not in allowed:
+        reasons.append(f"instrument_type_{type_id}_not_allowed (stocks only)")
+    if symbol in hr.get("blocked_symbols", []):
+        reasons.append("blocked_symbol")
+    if hr.get("block_extended_hours_variants"):
+        for suf in hr.get("extended_hours_suffixes", []):
+            if symbol.upper().endswith(suf.upper()):
+                reasons.append("extended_hours_variant")
+    if inst.get("allow_open") is False:
+        reasons.append("etoro_disallows_open")
+    levs = inst.get("allowed_leverages_long")
+    if levs is not None and 1 not in levs:
+        reasons.append("leverage_1_not_available")
+    return reasons
+
+
+def holding_violations(pos: dict, inst: dict | None, rules: dict) -> list[str]:
+    """Hard-rule problems with something already held."""
+    out = []
+    type_id = (inst or {}).get("type_id", pos.get("type_id"))
+    if type_id is not None and type_id not in HARD_ALLOWED_TYPE_IDS:
+        out.append(f"holds_non_stock_type_{type_id}")
+    if (pos.get("leverage") or 1) > HARD_MAX_LEVERAGE:
+        out.append(f"leverage_{pos.get('leverage')}")
+    if pos.get("direction", "long") not in HARD_ALLOWED_DIRECTIONS:
+        out.append("short_position")
+    return out
+
+
+def validate_order(order: dict, inst: dict, cash_available: float, held_units: float, rules: dict) -> None:
+    """Final gate on every order. Raises HardRuleViolation on any breach."""
+    side = order.get("side")
+    if side not in ("buy", "sell"):
+        raise HardRuleViolation(f"unknown side {side!r}")
+    if order.get("leverage", 1) != 1:
+        raise HardRuleViolation("leverage must be 1")
+    if order.get("order_kind", "market") not in ("market", "limit"):
+        raise HardRuleViolation(f"order kind {order.get('order_kind')} not allowed")
+    if side == "buy":
+        reasons = instrument_eligibility(order["symbol"], inst, rules)
+        if reasons:
+            raise HardRuleViolation("; ".join(reasons))
+        amt = order.get("amount_usd", 0)
+        if amt <= 0:
+            raise HardRuleViolation("buy amount must be positive")
+        if amt > cash_available + 1e-6:
+            raise HardRuleViolation(f"not fully funded: {amt:.2f} > cash {cash_available:.2f}")
+    else:
+        units = order.get("units", 0)
+        if units <= 0:
+            raise HardRuleViolation("sell units must be positive")
+        if units > held_units + 1e-9:
+            raise HardRuleViolation("sell exceeds held units (would be a short)")
+
+
+# ---------------------------------------------------------------- price stats
+
+def sma(closes: list[float], n: int) -> float | None:
+    if len(closes) < n:
+        return None
+    return sum(closes[-n:]) / n
+
+
+def weekly_returns(closes: list[float]) -> list[float]:
+    return [closes[i] / closes[i - 1] - 1 for i in range(1, len(closes)) if closes[i - 1] > 0]
+
+
+def stop_pct(closes: list[float], cfg: dict) -> tuple[float, str]:
+    if cfg["mode"] == "fixed":
+        return cfg["fallback_stop_pct"], "fixed"
+    rets = weekly_returns(closes[-(cfg["volatility_lookback_weeks"] + 1):])
+    if len(rets) < 10:
+        return cfg["fallback_stop_pct"], "fallback_insufficient_history"
+    sd = statistics.stdev(rets)
+    raw = cfg["weekly_stdev_multiplier"] * sd
+    return min(max(raw, cfg["min_stop_pct"]), cfg["max_stop_pct"]), f"vol_scaled(weekly_sd={sd:.4f})"
+
+
+def stop_loss_check(avg_cost: float, price: float, closes_since_entry: list[float],
+                    closes: list[float], cfg: dict) -> dict:
+    pct, basis = stop_pct(closes, cfg)
+    peak = max(closes_since_entry + [price]) if closes_since_entry else price
+    trailing = peak >= avg_cost * (1 + cfg["trail_activation_gain_pct"])
+    ref = peak if trailing else avg_cost
+    stop_price = ref * (1 - pct)
+    return {
+        "stop_pct": round(pct, 4), "stop_basis": basis,
+        "reference": "trailing_high" if trailing else "average_cost",
+        "reference_price": round(ref, 4), "stop_price": round(stop_price, 4),
+        "drawdown_from_reference": round((ref - price) / ref, 4),
+        "triggered": price <= stop_price,
+    }
+
+
+def take_profit_check(avg_cost: float, price: float, tiers: list[dict], fired: set[int]) -> list[dict]:
+    """Tiers to fire now (each fires once per holding period)."""
+    gain = price / avg_cost - 1
+    out = []
+    for i, t in enumerate(tiers):
+        if i not in fired and gain >= t["gain_pct"]:
+            out.append({"tier": i, "gain_pct": t["gain_pct"], "sell_fraction": t["sell_fraction"]})
+    return out
+
+
+def entry_gate(sym: str, inst: dict, proposal: dict, today: date, last_sell_date: date | None,
+               rules: dict) -> list[str]:
+    """Reasons to skip a buy this cycle. Empty = pass."""
+    g = rules["entry_gate"]
+    reasons = list(instrument_eligibility(sym, inst, rules))
+    bid, ask = inst.get("bid"), inst.get("ask")
+    if not bid or not ask:
+        return reasons + ["no_live_quote"]
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid
+    if spread > g["max_spread_pct"]:
+        reasons.append(f"spread_{spread:.2%}_over_{g['max_spread_pct']:.0%}")
+    tp = proposal.get("thesis_price")
+    if tp:
+        gap = ask / tp - 1
+        if gap > g["max_price_gap_vs_thesis_pct"]:
+            reasons.append(f"price_gap_{gap:.1%}_above_thesis")
+    pd = proposal.get("date")
+    if pd and (today - date.fromisoformat(pd)).days > g["max_thesis_age_days"]:
+        reasons.append("thesis_stale")
+    closes = [c for _, c in inst.get("weekly") or []]
+    if g["trend_filter_enabled"]:
+        ma = sma(closes, g["trend_ma_weeks"])
+        if ma is None:
+            reasons.append("insufficient_history_for_trend")
+        elif ask < ma:
+            reasons.append(f"below_{g['trend_ma_weeks']}w_ma")
+    ma_s = sma(closes, g["extension_ma_weeks"])
+    if ma_s and ask / ma_s - 1 > g["max_extension_pct"]:
+        reasons.append(f"extended_{ask / ma_s - 1:.1%}_above_{g['extension_ma_weeks']}w_ma")
+    ned = inst.get("next_earnings_date") or proposal.get("next_earnings_date")
+    if ned:
+        days = (date.fromisoformat(ned) - today).days
+        if 0 <= days <= g["earnings_blackout_days"]:
+            reasons.append(f"earnings_in_{days}d")
+    if last_sell_date and (today - last_sell_date).days < g["reentry_lock_days"]:
+        reasons.append("reentry_lock")
+    return reasons
+
+
+CONVICTION_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def rank_key(p: dict):
+    return (CONVICTION_RANK.get(p.get("conviction"), 9), len(p.get("risk_flags", [])),
+            -(p.get("pct_below_52wk_high") or 0.0), p["symbol"])
+
+
+def floor_units(x: float, places: int = 6) -> float:
+    f = 10 ** places
+    return math.floor(x * f) / f

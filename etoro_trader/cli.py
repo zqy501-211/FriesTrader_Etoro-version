@@ -1,0 +1,197 @@
+"""Command line entry point. Run `python3 -m etoro_trader.cli --help`."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import engine, paper, snapshot
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(p):
+    return json.loads(Path(p).read_text())
+
+
+def dump(obj, p):
+    Path(p).parent.mkdir(parents=True, exist_ok=True)
+    Path(p).write_text(json.dumps(obj, indent=2) + "\n")
+
+
+def read_jsonl(p):
+    p = Path(p)
+    if not p.exists():
+        return []
+    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+
+
+def append_log(entries, p):
+    """Append-only decision log. Never rewrites earlier lines."""
+    with open(p, "a") as f:
+        for e in entries:
+            f.write(json.dumps(e, sort_keys=True) + "\n")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def report_md(plan: dict) -> str:
+    acct = {"real": "REAL account (proposal only)", "paper": "Demo paper ledger"}.get(plan["account"], plan["account"])
+    L = [f"# Cycle {plan['date']}: {acct}", "",
+         f"Value ${plan['total_value']:,.2f}. Cash {plan['cash_pct_before']:.1%} now, "
+         f"{plan['cash_pct_after']:.1%} after this plan (target 30-40%).",
+         f"Drawdown from high-water mark {plan['drawdown_from_hwm']:.1%} (status: {plan['status']}).", ""]
+    L.append("## Orders")
+    if not plan["orders"]:
+        L.append("None this cycle.")
+    for i, o in enumerate(plan["orders"], 1):
+        if o["side"] == "sell":
+            L.append(f"{i}. SELL {o['symbol']} {o['units']} units (~${o['amount_usd']:,.2f} at {o['est_price']}), "
+                     f"reason {o['reason']}: {o['detail']}")
+        else:
+            L.append(f"{i}. BUY {o['symbol']} ${o['amount_usd']:,.2f} (~{o['est_units']} units at {o['est_price']}), "
+                     f"x1 leverage, {o['reason']}: {o['detail']}")
+            if o.get("thesis"):
+                L.append(f"   Thesis: {o['thesis']}")
+            if o.get("invalidation"):
+                L.append(f"   Wrong if: {o['invalidation']}")
+    if plan["account"] == "real" and plan["orders"]:
+        L += ["", "Nothing has been placed. Each order needs your explicit approval, and you place it in eToro yourself."]
+    L += ["", "## Held positions"]
+    for c in plan["holding_checks"]:
+        if "stop" in c:
+            s = c["stop"]
+            L.append(f"- {c['symbol']}: weight {c['weight']:.1%}, gain {c['gain']:+.1%}, stop {s['stop_price']} "
+                     f"({s['stop_pct']:.0%} below {s['reference']}){' TRIGGERED' if s['triggered'] else ''}")
+        else:
+            L.append(f"- {c['symbol']}: hard-rule problem {', '.join(c['hard_rule'])}")
+    L += ["", "## Not bought / blocked"]
+    L += [f"- {r['symbol']} ({r['side']}): {r['reason']}" for r in plan["rejected"]] or ["None."]
+    if plan["warnings"]:
+        L += ["", "## Warnings"] + [f"- {w}" for w in plan["warnings"]]
+    return "\n".join(L) + "\n"
+
+
+def cmd_snapshot(a):
+    snap = snapshot.from_etoro_portfolio(a.account, load(a.portfolio), load(a.market))
+    dump(snap, a.out)
+    print(f"wrote {a.out}")
+
+
+def cmd_seed_paper(a):
+    ledger_p = Path(a.ledger)
+    if ledger_p.exists() and not a.force:
+        sys.exit(f"{ledger_p} exists; pass --force to re-seed")
+    dump(paper.seed_ledger(load(a.demo_snapshot)), ledger_p)
+    print(f"seeded {ledger_p}")
+
+
+def _plan(snap, a):
+    rules = load(a.rules)
+    proposals = read_jsonl(a.proposals)
+    log = read_jsonl(a.log)
+    today = date.fromisoformat(a.today) if a.today else date.today()
+    if not a.force and any(e.get("stage") == "cycle" and e.get("account") == snap["account"]
+                           and e.get("date") == today.isoformat() for e in log):
+        sys.exit(f"A {snap['account']} cycle already ran on {today}. One cycle per day; pass --force to override.")
+    plan = engine.plan_cycle(snap, proposals, rules, log, today)
+    out = Path(a.outdir)
+    dump(plan, out / f"plan_{plan['account']}.json")
+    (out / f"report_{plan['account']}.md").write_text(report_md(plan))
+    ts = now()
+    entries = [{"ts": ts, "date": plan["date"], "account": plan["account"], "stage": "cycle",
+                "total_value": plan["total_value"], "cash_pct": plan["cash_pct_before"],
+                "status": plan["status"], "drawdown": plan["drawdown_from_hwm"]}]
+    for o in plan["orders"]:
+        entries.append({"ts": ts, "date": plan["date"], "account": plan["account"],
+                        "stage": "proposal" if plan["account"] == "real" else "order", **o})
+    for r in plan["rejected"]:
+        entries.append({"ts": ts, "date": plan["date"], "account": plan["account"], "stage": "rejected", **r})
+    append_log(entries, a.log)
+    return plan, rules
+
+
+def cmd_plan(a):
+    snap = load(a.snapshot)
+    if snap["account"] == "demo":
+        sys.exit("demo snapshots are only used to seed the paper ledger; run paper-cycle")
+    plan, _ = _plan(snap, a)
+    print(report_md(plan))
+
+
+def cmd_paper_cycle(a):
+    ledger = load(a.ledger)
+    market = load(a.market)
+    snap = snapshot.from_ledger(ledger, market)
+    plan, rules = _plan(snap, a)
+    fills = paper.apply_plan(ledger, plan, market["instruments"], rules)
+    dump(ledger, a.ledger)
+    ts = now()
+    append_log([{"ts": ts, "date": plan["date"], "account": "paper", "stage": "fill", **f} for f in fills], a.log)
+    print(report_md(plan))
+    print(f"Paper fills: {len(fills)}. Ledger cash now ${ledger['cash']:,.2f}.")
+
+
+def cmd_record_fill(a):
+    """Record a trade placed by hand in the real account (after approval), so stops,
+    re-entry locks and turnover limits know about it."""
+    e = {"ts": now(), "date": a.date or date.today().isoformat(), "account": "real", "stage": "fill",
+         "symbol": a.symbol, "side": a.side, "units": a.units, "price": a.price,
+         "amount_usd": round(a.units * a.price, 2), "reason": a.reason, "tier": a.tier,
+         "closed_position": a.closed, "approved_by": "owner"}
+    append_log([e], a.log)
+    print(json.dumps(e))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="etoro_trader")
+    p.add_argument("--rules", default=str(ROOT / "risk_rules.json"))
+    p.add_argument("--log", default=str(ROOT / "decision_log.jsonl"))
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("snapshot")
+    s.add_argument("--account", required=True, choices=["real", "demo"])
+    s.add_argument("--portfolio", required=True)
+    s.add_argument("--market", default=str(ROOT / "data/market.json"))
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_snapshot)
+
+    s = sub.add_parser("seed-paper")
+    s.add_argument("--demo-snapshot", required=True)
+    s.add_argument("--ledger", default=str(ROOT / "paper_ledger.json"))
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_seed_paper)
+
+    for name, fn in (("plan", cmd_plan), ("paper-cycle", cmd_paper_cycle)):
+        s = sub.add_parser(name)
+        if name == "plan":
+            s.add_argument("--snapshot", required=True)
+        else:
+            s.add_argument("--ledger", default=str(ROOT / "paper_ledger.json"))
+            s.add_argument("--market", default=str(ROOT / "data/market.json"))
+        s.add_argument("--proposals", default=str(ROOT / "pending_proposals.jsonl"))
+        s.add_argument("--outdir", default=str(ROOT / "out"))
+        s.add_argument("--today")
+        s.add_argument("--force", action="store_true")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("record-fill")
+    for k in ("symbol", "side", "reason"):
+        s.add_argument(f"--{k}", required=True)
+    s.add_argument("--units", type=float, required=True)
+    s.add_argument("--price", type=float, required=True)
+    s.add_argument("--tier", type=int)
+    s.add_argument("--closed", action="store_true")
+    s.add_argument("--date")
+    s.set_defaults(fn=cmd_record_fill)
+
+    a = p.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

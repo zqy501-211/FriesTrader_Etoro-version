@@ -1,2 +1,8 @@
-.claude/
-logs/
+# Personal account data: never commit
+data/
+out/
+paper_ledger.json
+decision_log.jsonl
+pending_proposals.jsonl
+__pycache__/
+*.pyc
