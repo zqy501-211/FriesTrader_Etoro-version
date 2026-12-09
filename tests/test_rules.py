@@ -155,6 +155,31 @@ class Buying(unittest.TestCase):
         plan = engine.plan_cycle(s, [prop("A", price=100)], RULES, [], TODAY)
         self.assertEqual(plan["orders"], [])  # 500 held + 800 pending already above 10% target
 
+    def test_fees_counted_and_small_buys_skipped(self):
+        m = {"A": inst(100)}
+        plan = engine.plan_cycle(snap(10000, [], m), [prop("A", price=100)], RULES, [], TODAY)
+        o = plan["orders"][0]
+        self.assertEqual(o["est_fee_usd"], RULES["costs"]["stock_commission_open_usd"])
+        self.assertAlmostEqual(plan["cash_after"], 10000 - o["amount_usd"] - o["est_fee_usd"], places=2)
+        # $80 target on a $1,000 account is below the $100 stock minimum
+        plan = engine.plan_cycle(snap(1000, [], m), [prop("A", "medium", 100)], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+
+    def test_tiny_trim_skipped_for_fees(self):
+        m = {"A": inst(100)}
+        # 14 of 100 = 14% > 13.5% trigger; trim of $2 would be eaten by a $2 fee
+        plan = engine.plan_cycle(snap(86, [pos("A", 0.14, 100, 100)], m), [], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+        self.assertIn("fee", plan["rejected"][0]["reason"])
+
+    def test_paper_fill_charges_fee(self):
+        m = {"A": inst(100)}
+        ledger = {"cash": 1000.0, "positions": {}}
+        plan = {"account": "paper", "date": "2026-12-09", "orders": [
+            {"side": "buy", "symbol": "A", "instrument_id": 1, "amount_usd": 200.0, "est_fee_usd": 2.0, "reason": "new_position"}]}
+        paper.apply_plan(ledger, plan, m, RULES)
+        self.assertEqual(ledger["cash"], 798.0)
+
     def test_low_conviction_never_bought(self):
         m = {"A": inst(100)}
         plan = engine.plan_cycle(snap(10000, [], m), [prop("A", "low", 100)], RULES, [], TODAY)

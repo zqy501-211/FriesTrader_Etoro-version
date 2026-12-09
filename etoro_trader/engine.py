@@ -59,6 +59,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
     props = {p["symbol"]: p for p in proposals}
 
     orders, rejected, warnings, checks = [], [], [], []
+    costs = rules.get("costs", {})
     value = {s: p["value"] for s, p in positions.items()}
 
     def add_sell(sym, units, reason, detail, extra=None):
@@ -67,8 +68,14 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         if units <= 0:
             return
         bid = mkt[sym]["bid"]
+        fee = R.commission(mkt[sym], rules, "sell")
+        proceeds = round(units * bid, 2)
+        if reason not in RISK_REASONS and proceeds > 0 and fee / proceeds > costs.get("max_sell_fee_pct", 1.0):
+            rejected.append({"symbol": sym, "side": "sell",
+                             "reason": f"{reason} skipped: fee ${fee:.2f} is {fee / proceeds:.1%} of ${proceeds:.2f}"})
+            return
         o = {"side": "sell", "symbol": sym, "instrument_id": pos["instrument_id"], "units": units,
-             "est_price": bid, "amount_usd": round(units * bid, 2), "leverage": 1,
+             "est_price": bid, "amount_usd": proceeds, "est_fee_usd": fee, "leverage": 1,
              "order_kind": "market", "reason": reason, "detail": detail,
              "closes_position": abs(units - pos["units"]) < 1e-6}
         if extra:
@@ -151,7 +158,8 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
 
     def cash_after():
         return cash + sum(o["amount_usd"] for o in orders if o["side"] == "sell") \
-            - sum(o["amount_usd"] for o in orders if o["side"] == "buy")
+            - sum(o["amount_usd"] for o in orders if o["side"] == "buy") \
+            - sum(o.get("est_fee_usd", 0) for o in orders)
 
     def conviction_of(sym):
         # A held stock with no fresh thesis is treated as medium for sizing, and flagged.
@@ -176,7 +184,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
             target = alloc["target_position_pct"].get(conviction_of(sym), 0) * total
             room = value[sym] - (target if reason == "restore_cash_floor" else 0)
             take = min(room, need)
-            if take >= alloc["min_order_usd"]:
+            if take >= R.min_order(mkt[sym], rules):
                 add_sell(sym, take / mkt[sym]["bid"], reason, f"cash {cash_after() / total:.1%} < {tgt_cash:.0%}")
                 need -= take
         if need > 1:
@@ -229,7 +237,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
             }
             amt = min(limits.values())
             binding = min(limits, key=limits.get)
-            min_amt = max(alloc["min_order_usd"], inst.get("min_exposure") or 0)
+            min_amt = max(R.min_order(inst, rules), inst.get("min_exposure") or 0)
             if not is_new:
                 min_amt = max(min_amt, alloc["min_top_up_pct_of_target"] * target)
             if is_new and held_count >= alloc["max_positions"]:
@@ -243,7 +251,14 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
                                  "reason": f"size {max(amt, 0):.2f} < min {min_amt:.2f} (bound by {binding})"})
                 continue
             amt = round(amt, 2)
+            rt = R.round_trip_cost_pct(inst, amt, rules)
+            if rt > costs.get("max_round_trip_cost_pct", 1.0):
+                rejected.append({"symbol": sym, "side": "buy",
+                                 "reason": f"round-trip cost {rt:.1%} of ${amt:.2f} > {costs['max_round_trip_cost_pct']:.0%}"})
+                continue
+            fee = R.commission(inst, rules, "buy")
             o = {"side": "buy", "symbol": sym, "instrument_id": inst["instrument_id"], "amount_usd": amt,
+                 "est_fee_usd": fee, "round_trip_cost_pct": round(rt, 4),
                  "est_price": inst["ask"], "est_units": R.floor_units(amt / inst["ask"]), "leverage": 1,
                  "order_kind": "market", "reason": "new_position" if is_new else "top_up",
                  "detail": f"{p['conviction']} conviction, target {target / total:.0%}, bound by {binding}",
@@ -271,6 +286,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         "total_value": round(total, 2),
         "cash_before": round(cash, 2),
         "cash_after": round(end_cash, 2),
+        "est_fees_usd": round(sum(o.get("est_fee_usd", 0) for o in orders), 2),
         "cash_pct_before": round(cash / total, 4),
         "cash_pct_after": round(end_cash / total, 4),
         "high_water_mark": round(hwm, 2),

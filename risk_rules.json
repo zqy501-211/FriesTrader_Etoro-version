@@ -37,12 +37,22 @@
     "target_position_pct": {"high": 0.10, "medium": 0.07, "low": 0.0},
     "max_positions": 8,
     "max_industry_pct": 0.30,
-    "min_order_usd": 25.0,
+    "min_order_usd": 100.0,
+    "min_etf_order_usd": 25.0,
     "min_top_up_pct_of_target": 0.25,
     "max_new_positions_per_cycle": 2,
     "max_deploy_per_cycle_pct": 0.15,
     "max_discretionary_turnover_30d_pct": 0.25,
     "turnover_note": "Discretionary buys and sells in a rolling 30 days, as a share of account value. Risk sells (stop-loss, hard-rule exits, drawdown defence) are never blocked by this."
+  },
+
+  "costs": {
+    "stock_commission_open_usd": 2.0,
+    "stock_commission_close_usd": 2.0,
+    "etf_commission_usd": 0.0,
+    "max_round_trip_cost_pct": 0.05,
+    "max_sell_fee_pct": 0.05,
+    "note": "eToro commission per stock order (assumed $2 open + $2 close until the owner confirms the Est. fee shown on the order screen; ETFs $0). A buy is skipped if open+close commission plus spread exceeds 5% of the trade. A discretionary sell (trim, take-profit, rebalance) is skipped if its fee exceeds 5% of the proceeds. Stop-loss and hard-rule sells always go ahead."
   },
 
   "concentration_trim": {

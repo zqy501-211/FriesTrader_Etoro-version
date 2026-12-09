@@ -2,8 +2,8 @@
 
 The eToro connector is read-only, so demo orders cannot be placed through it.
 Instead the demo account is copied once into paper_ledger.json and plans are
-filled there at the live bid (sells) and ask (buys). eToro charges no
-commission on stock buys/sells for most users; the spread is the cost modelled.
+filled there at the live bid (sells) and ask (buys), and the eToro commission
+from risk_rules.json "costs" is subtracted from cash on every fill.
 """
 from __future__ import annotations
 
@@ -37,13 +37,15 @@ def apply_plan(ledger: dict, plan: dict, market: dict, rules: dict) -> list[dict
         if o["side"] == "sell":
             units = min(o["units"], held)
             proceeds = round(units * inst["bid"], 2)
+            fee = R.commission(inst, rules, "sell")
             pos["units"] = round(held - units, 6)
-            ledger["cash"] = round(ledger["cash"] + proceeds, 2)
+            ledger["cash"] = round(ledger["cash"] + proceeds - fee, 2)
+            ledger["fees_paid"] = round(ledger.get("fees_paid", 0) + fee, 2)
             closed = pos["units"] <= 1e-6
             if closed:
                 del ledger["positions"][sym]
             fills.append({"symbol": sym, "side": "sell", "units": units, "price": inst["bid"],
-                          "amount_usd": proceeds, "reason": o["reason"], "tier": o.get("tier"),
+                          "amount_usd": proceeds, "fee_usd": fee, "reason": o["reason"], "tier": o.get("tier"),
                           "closed_position": closed})
         else:
             amt = o["amount_usd"]
@@ -55,7 +57,9 @@ def apply_plan(ledger: dict, plan: dict, market: dict, rules: dict) -> list[dict
             else:
                 ledger["positions"][sym] = {"instrument_id": o["instrument_id"], "units": units,
                                             "avg_open_rate": inst["ask"], "opened": plan["date"]}
-            ledger["cash"] = round(ledger["cash"] - amt, 2)
+            fee = R.commission(inst, rules, "buy")
+            ledger["cash"] = round(ledger["cash"] - amt - fee, 2)
+            ledger["fees_paid"] = round(ledger.get("fees_paid", 0) + fee, 2)
             fills.append({"symbol": sym, "side": "buy", "units": units, "price": inst["ask"],
-                          "amount_usd": amt, "reason": o["reason"], "closed_position": False})
+                          "amount_usd": amt, "fee_usd": fee, "reason": o["reason"], "closed_position": False})
     return fills

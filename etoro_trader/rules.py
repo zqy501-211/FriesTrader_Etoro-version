@@ -110,8 +110,9 @@ def validate_order(order: dict, inst: dict, cash_available: float, held_units: f
         amt = order.get("amount_usd", 0)
         if amt <= 0:
             raise HardRuleViolation("buy amount must be positive")
-        if amt > cash_available + 1e-6:
-            raise HardRuleViolation(f"not fully funded: {amt:.2f} > cash {cash_available:.2f}")
+        need = amt + order.get("est_fee_usd", 0)
+        if need > cash_available + 1e-6:
+            raise HardRuleViolation(f"not fully funded: {need:.2f} (incl. fee) > cash {cash_available:.2f}")
     else:
         units = order.get("units", 0)
         if units <= 0:
@@ -225,6 +226,30 @@ def trim_levels(inst: dict, rules: dict) -> tuple[float, float]:
     if inst.get("type_id") == ETF_TYPE_ID and "etf_trigger_pct" in ct:
         return ct["etf_trigger_pct"], ct["etf_trim_to_pct"]
     return ct["trigger_pct"], ct["trim_to_pct"]
+
+
+def commission(inst: dict, rules: dict, side: str) -> float:
+    """eToro commission for one order. Stocks pay on open and on close; ETFs pay none."""
+    c = rules.get("costs", {})
+    if inst.get("type_id") == ETF_TYPE_ID:
+        return c.get("etf_commission_usd", 0.0)
+    return c.get("stock_commission_open_usd" if side == "buy" else "stock_commission_close_usd", 0.0)
+
+
+def round_trip_cost_pct(inst: dict, amount: float, rules: dict) -> float:
+    """Open + close commission + bid/ask spread, as a share of the trade."""
+    if amount <= 0:
+        return float("inf")
+    bid, ask = inst.get("bid") or 0, inst.get("ask") or 0
+    spread = (ask - bid) / ((ask + bid) / 2) if bid and ask else 0.0
+    return (commission(inst, rules, "buy") + commission(inst, rules, "sell")) / amount + spread
+
+
+def min_order(inst: dict, rules: dict) -> float:
+    a = rules["allocation"]
+    if inst.get("type_id") == ETF_TYPE_ID:
+        return a.get("min_etf_order_usd", a["min_order_usd"])
+    return a["min_order_usd"]
 
 
 def rank_key(p: dict):

@@ -50,15 +50,18 @@ def report_md(plan: dict) -> str:
         L.append("None this cycle.")
     for i, o in enumerate(plan["orders"], 1):
         if o["side"] == "sell":
-            L.append(f"{i}. SELL {o['symbol']} {o['units']} units (~${o['amount_usd']:,.2f} at {o['est_price']}), "
-                     f"reason {o['reason']}: {o['detail']}")
+            L.append(f"{i}. SELL {o['symbol']} {o['units']} units (~${o['amount_usd']:,.2f} at {o['est_price']}, "
+                     f"fee ~${o.get('est_fee_usd', 0):.2f}), reason {o['reason']}: {o['detail']}")
         else:
-            L.append(f"{i}. BUY {o['symbol']} ${o['amount_usd']:,.2f} (~{o['est_units']} units at {o['est_price']}), "
+            L.append(f"{i}. BUY {o['symbol']} ${o['amount_usd']:,.2f} (~{o['est_units']} units at {o['est_price']}, "
+                     f"fee ~${o.get('est_fee_usd', 0):.2f}, round-trip cost {o.get('round_trip_cost_pct', 0):.1%}), "
                      f"x1 leverage, {o['reason']}: {o['detail']}")
             if o.get("thesis"):
                 L.append(f"   Thesis: {o['thesis']}")
             if o.get("invalidation"):
                 L.append(f"   Wrong if: {o['invalidation']}")
+    if plan["orders"]:
+        L.append(f"Estimated eToro fees for these orders: ${plan.get('est_fees_usd', 0):.2f}.")
     if plan["account"] == "real" and plan["orders"]:
         L += ["", "Nothing has been placed. Each order needs your explicit approval, and you place it in eToro yourself."]
     L += ["", "## Held positions"]
@@ -133,7 +136,8 @@ def cmd_paper_cycle(a):
     ts = now()
     append_log([{"ts": ts, "date": plan["date"], "account": "paper", "stage": "fill", **f} for f in fills], a.log)
     print(report_md(plan))
-    print(f"Paper fills: {len(fills)}. Ledger cash now ${ledger['cash']:,.2f}.")
+    print(f"Paper fills: {len(fills)}. Ledger cash now ${ledger['cash']:,.2f}. "
+          f"Fees paid since start: ${ledger.get('fees_paid', 0):,.2f}.")
 
 
 def cmd_record_fill(a):

@@ -39,6 +39,7 @@ and drops any that breaks these, and loosening `risk_rules.json` cannot unlock t
 | Target size | high conviction 10%, medium 7%, low 0% |
 | Max stocks / per industry | 8 / 30% |
 | New positions per cycle / cash deployed per cycle | 2 / 15% of account |
+| Fees | $2 per stock order to open and $2 to close (ETFs $0); min stock trade $100; skip buys whose round-trip cost is over 5% and trims whose fee is over 5% |
 | Discretionary turnover | 25% of account per rolling 30 days |
 | Stop-loss | 3x weekly volatility, clamped 10-20%; trails from the high after +20% |
 | Take-profit | sell 25% at +50%, another 25% at +100% |
