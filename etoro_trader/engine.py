@@ -28,6 +28,10 @@ def derive_state(log: list[dict], account: str, today: date) -> dict:
             continue
         if e.get("stage") == "cycle" and e.get("total_value"):
             hwm = max(hwm, e["total_value"])
+        if e.get("stage") == "cash_flow":
+            # Deposits raise and withdrawals lower the high-water mark by the same dollars,
+            # so moving money in or out is never mistaken for a gain or a loss.
+            hwm = max(0.0, hwm + e.get("amount_usd", 0.0))
         if e.get("stage") == "fill":
             fills.append(e)
     last_sell, tp_fired, turnover = {}, {}, 0.0
@@ -113,10 +117,14 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
                             f" at {po.get('trigger_rate')} is outside this plan; its cash is frozen.")
 
     # ---- 3. per-holding risk checks (sells first)
+    data_gaps = []
     for sym, pos in sorted(positions.items()):
         inst = mkt.get(sym)
-        if inst is None:
-            warnings.append(f"No market data for held {sym}: risk checks skipped. Fetch it next cycle.")
+        if inst is None or not R.valid_quote(inst.get("bid"), inst.get("ask")) \
+                or not pos.get("avg_open_rate") or pos["avg_open_rate"] <= 0:
+            data_gaps.append(sym)
+            warnings.append(f"Missing or invalid data for held {sym}: its stop-loss could not be checked, "
+                            "so no new buys this cycle (fail closed). Fetch it and rerun.")
             continue
         price = inst["bid"]
         viol = R.holding_violations(pos, inst, rules)
@@ -161,6 +169,11 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
             - sum(o["amount_usd"] for o in orders if o["side"] == "buy") \
             - sum(o.get("est_fee_usd", 0) for o in orders)
 
+    def buy_cash():
+        # Buys are funded only from cash already in the account. Sale proceeds are not
+        # counted until the sale has filled (the next cycle sees them as cash).
+        return cash - sum(o["amount_usd"] + o.get("est_fee_usd", 0) for o in orders if o["side"] == "buy")
+
     def conviction_of(sym):
         # A held stock with no fresh thesis is treated as medium for sizing, and flagged.
         return (props.get(sym) or {}).get("conviction", "medium")
@@ -176,7 +189,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         tgt_cash, reason = pdd["defensive_target_cash_pct"], "drawdown_defence"
     if cash_after() / total < tgt_cash - (0 if status == "defensive" else alloc["cash_floor_tolerance_pct"]):
         need = tgt_cash * total - cash_after()
-        order_ = sorted((s for s in positions if positions[s]["units"] > 0 and s in mkt),
+        order_ = sorted((s for s in positions if positions[s]["units"] > 0 and s in mkt and s not in data_gaps),
                         key=lambda s: (-R.CONVICTION_RANK.get(conviction_of(s), 2), -value[s]))
         for sym in order_:
             if need <= 1:
@@ -195,6 +208,8 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
     buy_log = []
     if status != "ok":
         warnings.append(f"Portfolio drawdown {dd:.1%} from high-water mark: no new buys ({status}).")
+    elif data_gaps:
+        pass  # already warned above: no buys while a holding's risk cannot be checked
     else:
         disc_budget = alloc["max_discretionary_turnover_30d_pct"] * total - state["turnover_30d"] \
             - sum(o["amount_usd"] for o in orders if o["reason"] not in RISK_REASONS)
@@ -205,6 +220,10 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         for s, p in positions.items():
             ind = mkt.get(s, {}).get("industry_id")
             industry_val[ind] = industry_val.get(ind, 0) + value[s]
+        for po in snap.get("pending_orders", []):  # pending buys count toward industry limits too
+            if po.get("side") == "buy":
+                ind = mkt.get(po["symbol"], {}).get("industry_id")
+                industry_val[ind] = industry_val.get(ind, 0) + po.get("amount", 0)
         cands = sorted((p for p in proposals if p.get("direction") == "long"
                         and p.get("conviction") in ("high", "medium")), key=R.rank_key)
         for p in cands:
@@ -230,7 +249,9 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
             ind = inst.get("industry_id")
             limits = {
                 "to_target": min(target, cap) - cur,
-                "cash_floor": cash_after() - alloc["cash_floor_pct"] * total,
+                # leave room for this buy's fee so cash stays at or above the floor
+                "cash_floor": min(cash_after(), buy_cash()) - alloc["cash_floor_pct"] * total
+                - R.commission(inst, rules, "buy"),
                 "deploy_budget": deploy_budget,
                 "turnover_budget": disc_budget,
                 "industry_cap": alloc["max_industry_pct"] * total - industry_val.get(ind, 0),
@@ -264,7 +285,7 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
                  "detail": f"{p['conviction']} conviction, target {target / total:.0%}, bound by {binding}",
                  "thesis": p.get("thesis", ""), "invalidation": p.get("invalidation", "")}
             try:
-                R.validate_order(o, inst, cash_after(), 0, rules)
+                R.validate_order(o, inst, min(cash_after(), buy_cash()), 0, rules)
             except R.HardRuleViolation as e:
                 rejected.append({"symbol": sym, "side": "buy", "reason": f"hard_rule: {e}"})
                 continue
@@ -297,4 +318,12 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         "rejected": rejected,
         "warnings": warnings,
         "holding_checks": checks,
+        "data_gaps": data_gaps,
+        # Stop prices to set on each eToro position by hand, so the broker sells
+        # even between the weekly runs. Positions sold in this plan are left out.
+        "stop_levels": [{"symbol": c["symbol"], "stop_price": c["stop"]["stop_price"],
+                         "stop_pct": c["stop"]["stop_pct"], "reference": c["stop"]["reference"]}
+                        for c in checks if "stop" in c and not c["stop"]["triggered"]
+                        and not any(o["symbol"] == c["symbol"] and o["side"] == "sell"
+                                    and o.get("closes_position") for o in orders)],
     }

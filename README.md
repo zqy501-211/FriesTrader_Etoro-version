@@ -75,7 +75,9 @@ open; spec `PHASE_B_TASK.md`).
      to 12%. A broad ETF above 28% is trimmed back to 25%.
    - *Thesis exit:* if Phase A says the case is broken.
    - *Drawdown brake:* at -10% from the account's peak there are no new buys.
-     At -15% cash is raised to 50%.
+     At -15% cash is raised to 50%. Deposits and withdrawals are recorded with
+     `record-cashflow` and move the peak by the same amount, so taking money
+     out never looks like a loss.
 4. **Buy gate.** A candidate is skipped this week if the spread is over 1%,
    the price has run more than 3% above the thesis price, it trades below its
    40-week average or more than 10% above its 10-week average, earnings are
@@ -83,21 +85,30 @@ open; spec `PHASE_B_TASK.md`).
 5. **Rank and size.** Candidates are ranked by conviction, then fewer risk
    flags, then distance below their 52-week high. Size targets: high
    conviction 10%, medium 7%. Each buy is limited by the 12% cap, the 5% cash
-   floor, 15% of the account per week, 30% per industry, 8 holdings, 2 new
-   positions per week, and 25% discretionary turnover per 30 days.
+   floor, 15% of the account per week, 30% per industry (pending buy orders
+   count), 8 holdings, 2 new positions per week, and 25% discretionary turnover
+   per 30 days. Buys are paid only from cash already in the account: money from
+   a sale proposed in the same week is not spent until the sale has filled, and
+   the buy fee is kept on top of the 5% cash floor.
 6. **Fees.** Every order shows eToro's commission (assumed $2 to open and $2
    to close a stock, $0 for ETFs). The smallest stock trade is $100. A buy is
    skipped if fees plus spread would cost more than 5% of it. A small trim is
    skipped if its fee would be more than 5% of what it brings in. Stop-loss
    sales always go ahead.
-7. **Final hard-rule check.** `validate_order()` re-checks every order: long
+7. **Missing data blocks, it never passes.** A buy is skipped if eToro gives
+   no leverage information, no valid bid/ask, or the thesis has no valid date.
+   If any holding lacks price data, its stop-loss cannot be checked, so the
+   whole cycle proposes no buys until the data is fetched.
+8. **Final hard-rule check.** `validate_order()` re-checks every order: long
    only, x1 leverage, allowed instrument, fully funded including the fee. Any
    order that fails is dropped.
-8. **Output.**
+9. **Output.**
    - **Real account:** a report of order tickets. **Nothing is placed.** The
      owner approves each ticket and places it in eToro by hand. Placed trades
      are then logged with `record-fill`, so that stops, re-entry locks and
-     turnover limits know about them.
+     turnover limits know about them. The report also lists a **stop-loss
+     price for each holding**, for the owner to set on the position in eToro,
+     so eToro itself sells if the price falls between the weekly checks.
    - **Demo account:** the same plan is filled in a local paper ledger at
      bid/ask with fees subtracted, to test the rules without real money.
 
@@ -166,6 +177,7 @@ python3 -m etoro_trader.cli plan --snapshot data/real/snapshot.json          # r
 python3 -m etoro_trader.cli seed-paper --demo-snapshot data/demo/snapshot.json  # once
 python3 -m etoro_trader.cli paper-cycle                                       # demo paper trading
 python3 -m etoro_trader.cli record-fill --symbol TSM --side sell --units 0.449 --price 341.15 --reason concentration_trim
+python3 -m etoro_trader.cli record-cashflow --amount -200 --note "withdrawal"   # + deposit, - withdrawal
 ```
 
 One cycle per account per day (`--force` overrides). After you place an approved

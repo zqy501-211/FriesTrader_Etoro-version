@@ -72,6 +72,12 @@ def report_md(plan: dict) -> str:
                      f"({s['stop_pct']:.0%} below {s['reference']}){' TRIGGERED' if s['triggered'] else ''}")
         else:
             L.append(f"- {c['symbol']}: hard-rule problem {', '.join(c['hard_rule'])}")
+    if plan.get("stop_levels"):
+        L += ["", "## Stop-loss levels to set in eToro",
+              "Set these on each position in eToro (Edit trade > Stop loss), so eToro sells for you "
+              "even between the weekly checks. Raise a stop when the report shows a higher one; never lower it."]
+        L += [f"- {s['symbol']}: stop at {s['stop_price']:.2f} ({s['stop_pct']:.0%} below {s['reference'].replace('_', ' ')})"
+              for s in plan["stop_levels"]]
     L += ["", "## Not bought / blocked"]
     L += [f"- {r['symbol']} ({r['side']}): {r['reason']}" for r in plan["rejected"]] or ["None."]
     if plan["warnings"]:
@@ -151,6 +157,17 @@ def cmd_record_fill(a):
     print(json.dumps(e))
 
 
+def cmd_record_cashflow(a):
+    """Record a deposit (+) or withdrawal (-) on the real account, so the drawdown
+    rule does not mistake moving money for a gain or a loss."""
+    if a.amount == 0:
+        sys.exit("amount must be non-zero: + for a deposit, - for a withdrawal")
+    e = {"ts": now(), "date": a.date or date.today().isoformat(), "account": a.account,
+         "stage": "cash_flow", "amount_usd": round(a.amount, 2), "note": a.note or ""}
+    append_log([e], a.log)
+    print(json.dumps(e))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="etoro_trader")
     p.add_argument("--rules", default=str(ROOT / "risk_rules.json"))
@@ -192,6 +209,13 @@ def main(argv=None):
     s.add_argument("--closed", action="store_true")
     s.add_argument("--date")
     s.set_defaults(fn=cmd_record_fill)
+
+    s = sub.add_parser("record-cashflow")
+    s.add_argument("--amount", type=float, required=True, help="+ deposit, - withdrawal (USD)")
+    s.add_argument("--account", default="real", choices=["real", "paper"])
+    s.add_argument("--date")
+    s.add_argument("--note")
+    s.set_defaults(fn=cmd_record_cashflow)
 
     a = p.parse_args(argv)
     a.fn(a)

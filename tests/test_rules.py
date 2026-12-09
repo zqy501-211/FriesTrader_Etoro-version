@@ -186,5 +186,75 @@ class Buying(unittest.TestCase):
         self.assertEqual(plan["orders"], [])
 
 
+class ReviewFixes(unittest.TestCase):
+    """Fixes from the December 2026 outside review."""
+
+    def test_missing_leverage_info_blocks_buy(self):
+        self.assertIn("leverage_info_missing (fail closed)",
+                      R.instrument_eligibility("A", inst(100, allowed_leverages_long=None), RULES))
+
+    def test_missing_or_bad_thesis_date_blocks_buy(self):
+        for d in (None, "", "not-a-date", "2027-01-01"):
+            why = R.entry_gate("A", inst(100), prop("A", price=100, date=d), TODAY, None, RULES)
+            self.assertTrue(any("thesis_date" in w for w in why), (d, why))
+
+    def test_bad_quote_blocks_buy(self):
+        for b, a in ((0, 1), (-1, 1), (float("nan"), 1), (101, 100)):
+            why = R.entry_gate("A", inst(100, bid=b, ask=a), prop("A", price=100), TODAY, None, RULES)
+            self.assertIn("no_valid_live_quote", why)
+
+    def test_held_without_data_blocks_all_buys(self):
+        m = {"B": inst(100)}
+        plan = engine.plan_cycle(snap(10000, [pos("A", 10, 100, 100)], m), [prop("B", price=100)], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+        self.assertEqual(plan["data_gaps"], ["A"])
+
+    def test_buys_do_not_use_unfilled_sale_proceeds(self):
+        # A is 30% of the account and gets trimmed; cash is only 5%, so B cannot be bought from
+        # the trim proceeds in the same cycle.
+        m = {"A": inst(100, iid=1, industry=1), "B": inst(100, iid=2, industry=2)}
+        s = snap(500, [pos("A", 30, 100, 100), pos("C", 65, 100, 100, instrument_id=3)],
+                 dict(m, C=inst(100, iid=3, industry=3)))
+        plan = engine.plan_cycle(s, [prop("B", price=100)], RULES, [], TODAY)
+        self.assertTrue(any(o["side"] == "sell" for o in plan["orders"]))
+        self.assertFalse(any(o["side"] == "buy" for o in plan["orders"]))
+
+    def test_cash_floor_keeps_room_for_fee(self):
+        m = {"B": inst(100, iid=99, industry=20)}
+        held = []
+        for i in range(7):
+            sym = f"H{i}"
+            m[sym] = inst(100, iid=10 + i, industry=10 + i)
+            held.append(pos(sym, 9000 / 7 / 100, 100, 100, instrument_id=10 + i))
+        plan = engine.plan_cycle(snap(1000, held, m), [prop("B", price=100)], RULES, [], TODAY)
+        buys = [o for o in plan["orders"] if o["side"] == "buy"]
+        self.assertEqual(len(buys), 1, plan["rejected"])
+        spent = buys[0]["amount_usd"] + buys[0]["est_fee_usd"]
+        self.assertAlmostEqual(1000 - spent, RULES["allocation"]["cash_floor_pct"] * 10000, places=2)
+
+    def test_pending_buys_count_toward_industry(self):
+        m = {"A": inst(100, iid=1, industry=8), "B": inst(100, iid=2, industry=8)}
+        s = snap(7500, [pos("A", 10, 100, 100)], m)
+        s["pending_orders"] = [{"symbol": "Z", "side": "buy", "amount": 2000, "leverage": 1}]
+        s["market"]["Z"] = inst(100, iid=9, industry=8)
+        plan = engine.plan_cycle(s, [prop("B", price=100)], RULES, [], TODAY)
+        # 1000 held + 2000 pending = 3000 = the 30% industry cap on 8500 -> nothing left
+        self.assertFalse(any(o["side"] == "buy" for o in plan["orders"]))
+
+    def test_withdrawal_is_not_a_loss(self):
+        m = {"B": inst(100)}
+        log = [{"account": "paper", "stage": "cycle", "total_value": 12500},
+               {"account": "paper", "stage": "cash_flow", "amount_usd": -2500}]
+        plan = engine.plan_cycle(snap(10000, [], m), [prop("B", price=100)], RULES, log, TODAY)
+        self.assertEqual(plan["status"], "ok")
+        self.assertAlmostEqual(plan["drawdown_from_hwm"], 0.0)
+
+    def test_stop_levels_listed(self):
+        m = {"A": inst(100)}
+        plan = engine.plan_cycle(snap(9000, [pos("A", 10, 100, 100)], m), [], RULES, [], TODAY)
+        self.assertEqual([x["symbol"] for x in plan["stop_levels"]], ["A"])
+        self.assertLess(plan["stop_levels"][0]["stop_price"], 100)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -72,7 +72,9 @@ def instrument_eligibility(symbol: str, inst: dict, rules: dict) -> list[str]:
     if inst.get("allow_open") is False:
         reasons.append("etoro_disallows_open")
     levs = inst.get("allowed_leverages_long")
-    if levs is not None and 1 not in levs:
+    if levs is None:
+        reasons.append("leverage_info_missing (fail closed)")
+    elif 1 not in levs:
         reasons.append("leverage_1_not_available")
     return reasons
 
@@ -170,14 +172,33 @@ def take_profit_check(avg_cost: float, price: float, tiers: list[dict], fired: s
     return out
 
 
+def parse_date(s) -> date | None:
+    """YYYY-MM-DD (or an ISO timestamp) -> date. Anything else -> None."""
+    if not isinstance(s, str):
+        return None
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def valid_quote(bid, ask) -> bool:
+    """A quote is usable only if both sides are finite positive numbers and ask >= bid."""
+    try:
+        b, a = float(bid), float(ask)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(b) and math.isfinite(a) and b > 0 and a > 0 and a >= b
+
+
 def entry_gate(sym: str, inst: dict, proposal: dict, today: date, last_sell_date: date | None,
                rules: dict) -> list[str]:
     """Reasons to skip a buy this cycle. Empty = pass."""
     g = rules["entry_gate"]
     reasons = list(instrument_eligibility(sym, inst, rules))
     bid, ask = inst.get("bid"), inst.get("ask")
-    if not bid or not ask:
-        return reasons + ["no_live_quote"]
+    if not valid_quote(bid, ask):
+        return reasons + ["no_valid_live_quote"]
     mid = (bid + ask) / 2
     spread = (ask - bid) / mid
     if spread > g["max_spread_pct"]:
@@ -187,9 +208,13 @@ def entry_gate(sym: str, inst: dict, proposal: dict, today: date, last_sell_date
         gap = ask / tp - 1
         if gap > g["max_price_gap_vs_thesis_pct"]:
             reasons.append(f"price_gap_{gap:.1%}_above_thesis")
-    pd = proposal.get("date")
-    if pd and (today - date.fromisoformat(pd)).days > g["max_thesis_age_days"]:
+    pd = parse_date(proposal.get("date"))
+    if pd is None:
+        reasons.append("thesis_date_missing (fail closed)")
+    elif (today - pd).days > g["max_thesis_age_days"]:
         reasons.append("thesis_stale")
+    elif pd > today:
+        reasons.append("thesis_date_in_future")
     closes = [c for _, c in inst.get("weekly") or []]
     if g["trend_filter_enabled"]:
         ma = sma(closes, g["trend_ma_weeks"])
