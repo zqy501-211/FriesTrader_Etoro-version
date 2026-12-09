@@ -33,7 +33,10 @@ HARD_BLOCKED_ETF_NAME_WORDS = (
 )
 
 
-def etf_block_reason(symbol: str, name: str | None) -> str | None:
+REAL_ASSET_SETTLEMENT = 1  # eToro settlementTypeID: 0 CFD, 1 Real Asset, 2 SWAP, 3 crypto margin, 4 future
+
+
+def etf_block_reason(symbol: str, name: str | None, require_ucits: bool = True) -> str | None:
     if symbol.upper() in HARD_BLOCKED_ETF_SYMBOLS:
         return "leveraged_inverse_or_crypto_etf"
     n = (name or "").lower()
@@ -42,6 +45,9 @@ def etf_block_reason(symbol: str, name: str | None) -> str | None:
             return f"etf_name_suggests_{w.strip('-').replace(' ', '_')}"
     if not name:
         return "etf_name_unknown (needed to rule out leveraged/inverse ETFs)"
+    if require_ucits and "ucits" not in n:
+        # EU retail accounts can only get US-listed ETFs (SPY, QQQ, ...) as CFDs.
+        return "non_ucits_etf (an EU account gets it as a CFD, not real shares)"
     return None
 
 
@@ -60,7 +66,7 @@ def instrument_eligibility(symbol: str, inst: dict, rules: dict) -> list[str]:
     if type_id not in allowed:
         reasons.append(f"instrument_type_{type_id}_not_allowed (stocks and plain ETFs only)")
     elif type_id == ETF_TYPE_ID:
-        why = etf_block_reason(symbol, inst.get("name"))
+        why = etf_block_reason(symbol, inst.get("name"), hr.get("require_ucits_etfs", True))
         if why:
             reasons.append(why)
     if symbol in hr.get("blocked_symbols", []):
@@ -86,9 +92,13 @@ def holding_violations(pos: dict, inst: dict | None, rules: dict) -> list[str]:
     if type_id is not None and type_id not in HARD_ALLOWED_TYPE_IDS:
         out.append(f"holds_forbidden_type_{type_id}")
     elif type_id == ETF_TYPE_ID:
-        why = etf_block_reason(pos["symbol"], (inst or {}).get("name"))
+        why = etf_block_reason(pos["symbol"], (inst or {}).get("name"),
+                               rules["hard_rules"].get("require_ucits_etfs", True))
         if why:
             out.append(why)
+    bad = sorted({t for t in pos.get("settlement_types") or [] if t != REAL_ASSET_SETTLEMENT})
+    if bad:
+        out.append("held_as_cfd_not_real_shares" if bad == [0] else f"not_real_asset_settlement_{bad}")
     if (pos.get("leverage") or 1) > HARD_MAX_LEVERAGE:
         out.append(f"leverage_{pos.get('leverage')}")
     if pos.get("direction", "long") not in HARD_ALLOWED_DIRECTIONS:

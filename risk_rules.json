@@ -18,7 +18,9 @@
     "fully_funded_only": true,
     "blocked_symbols": [],
     "block_extended_hours_variants": true,
-    "extended_hours_suffixes": [".RTH"]
+    "extended_hours_suffixes": [".RTH"],
+    "require_ucits_etfs": true,
+    "require_ucits_etfs_note": "EU accounts get US-listed ETFs (SPY, QQQ...) only as CFDs. Only ETFs with UCITS in the name may be bought; a held position eToro reports as a CFD (settlementTypeID 0) is proposed for sale."
   },
 
   "execution": {
@@ -47,12 +49,12 @@
   },
 
   "costs": {
-    "stock_commission_open_usd": 2.0,
-    "stock_commission_close_usd": 2.0,
+    "stock_commission_open_usd": 1.77,
+    "stock_commission_close_usd": 1.14,
     "etf_commission_usd": 0.0,
-    "max_round_trip_cost_pct": 0.05,
-    "max_sell_fee_pct": 0.05,
-    "note": "eToro commission per stock order (assumed $2 open + $2 close until the owner confirms the Est. fee shown on the order screen; ETFs $0). A buy is skipped if open+close commission plus spread exceeds 5% of the trade. A discretionary sell (trim, take-profit, rebalance) is skipped if its fee exceeds 5% of the proceeds. Stop-loss and hard-rule sells always go ahead."
+    "max_round_trip_cost_pct": 0.03,
+    "max_sell_fee_pct": 0.03,
+    "note": "eToro commission per stock order: the order screen's Est. fee showed EUR 1.62 (2026-12-09), about $1.77 at EUR/USD 1.089, to open; the estimated closing cost showed EUR 1.05, about $1.14, to close. UCITS ETFs $0. A buy is skipped if open+close commission plus spread exceeds 3% of the trade (so the smallest stock buy is about $105-110). A discretionary sell (trim, take-profit, rebalance) is skipped if its fee exceeds 3% of the proceeds. Stop-loss and hard-rule sells always go ahead."
   },
 
   "concentration_trim": {

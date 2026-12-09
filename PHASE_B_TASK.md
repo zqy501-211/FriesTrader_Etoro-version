@@ -2,14 +2,17 @@
 
 1. Refresh quotes for every held and proposed symbol (`get-instruments-overview`)
    and update bid/ask in `data/market.json`. Re-read both portfolios and save
-   them to `data/real/portfolio.json` and `data/demo/portfolio.json`.
+   them to `data/real/portfolio.json` and `data/demo/portfolio.json`. Also save
+   the body of `execute-read` GET `/api/v1/trading/info/portfolio` to
+   `data/real/positions_raw.json`: it holds each position's `settlementTypeID`
+   (0 = CFD, 1 = real shares).
 2. Deposits and withdrawals: if the real account's value changed since the last
    cycle by more than market moves and logged fills explain, ask the owner whether
    money was added or taken out, and record it with
    `python3 -m etoro_trader.cli record-cashflow --amount <+/-USD>` before planning.
    Otherwise the drawdown brake can mistake a withdrawal for a loss.
 3. Real account:
-   `python3 -m etoro_trader.cli snapshot --account real ...` then
+   `python3 -m etoro_trader.cli snapshot --account real --portfolio data/real/portfolio.json --positions-raw data/real/positions_raw.json --out data/real/snapshot.json` then
    `python3 -m etoro_trader.cli plan --snapshot data/real/snapshot.json`.
    Show the report to the owner. Every order is a proposal. Do not place anything.
    Only after the owner approves a specific ticket and places it, record it with

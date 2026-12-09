@@ -50,8 +50,9 @@ and fee check comes from a deterministic Python script. Same inputs, same number
 close; spec `PHASE_A_TASK.md`). Places no orders.
 
 1. **Universe.** Every holding in the real and demo accounts, plus the eToro
-   watchlists. Only stocks and plain ETFs pass. Leveraged, inverse,
-   volatility and crypto ETFs, crypto, indices, commodities and CFDs are dropped.
+   watchlists. Only stocks and plain UCITS ETFs pass. Leveraged, inverse,
+   volatility and crypto ETFs, US-listed ETFs (an EU account gets those only as
+   CFDs), crypto, indices, commodities and CFDs are dropped.
 2. **Data.** For each name the eToro connector gives the live bid/ask, the
    instrument type and industry, and about 41 weeks of weekly closes.
 3. **Thesis.** Claude researches each name on the web and writes one line to
@@ -90,11 +91,12 @@ open; spec `PHASE_B_TASK.md`).
    per 30 days. Buys are paid only from cash already in the account: money from
    a sale proposed in the same week is not spent until the sale has filled, and
    the buy fee is kept on top of the 5% cash floor.
-6. **Fees.** Every order shows eToro's commission (assumed $2 to open and $2
-   to close a stock, $0 for ETFs). The smallest stock trade is $100. A buy is
-   skipped if fees plus spread would cost more than 5% of it. A small trim is
-   skipped if its fee would be more than 5% of what it brings in. Stop-loss
-   sales always go ahead.
+6. **Fees.** Every order shows eToro's commission, as eToro's order screen
+   showed it: EUR 1.62 (about $1.77) to open a stock and EUR 1.05 (about
+   $1.14) to close it, $0 for ETFs. The smallest stock trade is $100. A buy is
+   skipped if fees plus spread would cost more than 3% of it, which in practice
+   means stock buys of about $110 or more. A small trim is skipped if its fee
+   would be more than 3% of what it brings in. Stop-loss sales always go ahead.
 7. **Missing data blocks, it never passes.** A buy is skipped if eToro gives
    no leverage information, no valid bid/ask, or the thesis has no valid date.
    If any holding lacks price data, its stop-loss cannot be checked, so the
@@ -115,18 +117,20 @@ open; spec `PHASE_B_TASK.md`).
 Some weeks it proposes nothing. That is expected: cash is a position too.
 
 **Example.** A $1,000 account. A stock has high conviction and passes every
-gate, so its target is 10%, which is $100. The order clears the $100 minimum,
-and fees plus spread come to about 4.5%, so it is proposed: buy $100, fee
-about $2. If the same stock were medium conviction, the target would be 7%,
-which is $70. That is under the $100 minimum, so it is skipped and the reason
-is logged.
+gate, so its target is 10%, which is $100. Opening and closing cost about
+$2.91, plus spread, so more than 3% of $100: the buy is skipped and the reason
+is logged. In a $2,000 account the same target is $200, the costs are about
+1.6%, and the buy is proposed. Small accounts therefore buy few new stocks;
+fees would eat too much of the return.
 
 ## Hard rules (in code, not only in config)
 
-Stocks and plain ETFs only (eToro instrumentTypeID 5 and 6; no leveraged,
+Stocks and plain UCITS ETFs only (eToro instrumentTypeID 5 and 6; no leveraged,
 inverse, volatility or crypto ETFs, no crypto, indices, commodities, CFDs,
 options, futures), long only, leverage x1, every buy fully funded by cash,
-no `.RTH` extended-hours variants. `rules.validate_order()` re-checks each order
+no `.RTH` extended-hours variants. Each held position's eToro
+`settlementTypeID` is checked (0 = CFD, 1 = real shares); anything not held as
+real shares is proposed for sale. `rules.validate_order()` re-checks each order
 and drops any that breaks these, and loosening `risk_rules.json` cannot unlock them.
 
 ## Current limits (risk_rules.json)
@@ -138,7 +142,7 @@ and drops any that breaks these, and loosening `risk_rules.json` cannot unlock t
 | Target size | high conviction 10%, medium 7%, low 0% |
 | Max stocks / per industry | 8 / 30% |
 | New positions per cycle / cash deployed per cycle | 2 / 15% of account |
-| Fees | $2 per stock order to open and $2 to close (ETFs $0); min stock trade $100; skip buys whose round-trip cost is over 5% and trims whose fee is over 5% |
+| Fees | stock ~$1.77 (EUR 1.62) to open, ~$1.14 (EUR 1.05) to close; ETFs $0; min stock trade $100; skip buys whose round-trip cost is over 3% and trims whose fee is over 3% |
 | Discretionary turnover | 25% of account per rolling 30 days |
 | Stop-loss | 3x weekly volatility, clamped 10-20%; trails from the high after +20% |
 | Take-profit | sell 25% at +50%, another 25% at +100% |

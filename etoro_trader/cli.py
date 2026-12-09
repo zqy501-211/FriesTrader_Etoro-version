@@ -86,7 +86,8 @@ def report_md(plan: dict) -> str:
 
 
 def cmd_snapshot(a):
-    snap = snapshot.from_etoro_portfolio(a.account, load(a.portfolio), load(a.market))
+    raw = load(a.positions_raw) if a.positions_raw else None
+    snap = snapshot.from_etoro_portfolio(a.account, load(a.portfolio), load(a.market), raw)
     dump(snap, a.out)
     print(f"wrote {a.out}")
 
@@ -179,6 +180,8 @@ def main(argv=None):
     s.add_argument("--portfolio", required=True)
     s.add_argument("--market", default=str(ROOT / "data/market.json"))
     s.add_argument("--out", required=True)
+    s.add_argument("--positions-raw", help="raw body of GET /api/v1/trading/info/portfolio "
+                   "(gives settlementTypeID: CFD or real shares)")
     s.set_defaults(fn=cmd_snapshot)
 
     s = sub.add_parser("seed-paper")

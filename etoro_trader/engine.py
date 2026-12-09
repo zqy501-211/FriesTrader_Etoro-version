@@ -178,6 +178,11 @@ def plan_cycle(snap: dict, proposals: list[dict], rules: dict, log: list[dict], 
         # A held stock with no fresh thesis is treated as medium for sizing, and flagged.
         return (props.get(sym) or {}).get("conviction", "medium")
 
+    if account == "real":
+        unchecked = sorted(s for s, p in positions.items() if p.get("settlement_types") is None)
+        if unchecked:
+            warnings.append(f"Not verified as real shares (no settlementTypeID): {', '.join(unchecked)}. "
+                            "Save the raw portfolio and pass --positions-raw to snapshot.")
     for sym in positions:
         if sym not in props and not R.holding_violations(positions[sym], mkt.get(sym), rules):
             warnings.append(f"No thesis this cycle for held {sym}: write one in Phase A.")

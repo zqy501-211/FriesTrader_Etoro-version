@@ -4,8 +4,9 @@
    connector (`get-my-portfolio-summary`, `get-my-positions-and-orders`, both
    accounts).
 2. Universe: every held stock (both accounts) + the "Potential to invest" and
-   "My Watchlist" watchlists, stocks and plain ETFs only (instrumentTypeID 5 or 6,
-   no leveraged, inverse, volatility or crypto ETFs). Drop everything else. At most ~12 names per cycle.
+   "My Watchlist" watchlists, stocks and plain UCITS ETFs only (instrumentTypeID 5 or 6,
+   no leveraged, inverse, volatility or crypto ETFs, no US-listed ETFs: an EU
+   account gets those only as CFDs). Drop everything else. At most ~12 names per cycle.
 3. For each candidate fetch, in one batch where possible:
    - `get-instruments-overview` (bid, ask, eligibility)
    - `/api/v1/market-data/instruments?instrumentIds=...` (instrumentTypeID, stocksIndustryID, instrumentDisplayName -> "name" in market.json; ETFs need it)

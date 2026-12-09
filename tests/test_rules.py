@@ -48,7 +48,8 @@ def prop(sym, conviction="high", price=None, **kw):
 
 class HardRules(unittest.TestCase):
     def test_plain_etf_ok_leveraged_inverse_crypto_not(self):
-        self.assertFalse(R.instrument_eligibility("SPY", inst(100, type_id=6, name="SPDR S&P 500 ETF"), RULES))
+        self.assertFalse(R.instrument_eligibility("CSPX.L", inst(100, type_id=6, name="iShares Core S&P 500 UCITS ETF"), RULES))
+        self.assertTrue(R.instrument_eligibility("SPY", inst(100, type_id=6, name="SPDR S&P 500 ETF"), RULES))  # US ETF = CFD in EU
         self.assertTrue(R.instrument_eligibility("TQQQ", inst(100, type_id=6, name="ProShares UltraPro QQQ"), RULES))
         self.assertTrue(R.instrument_eligibility("XYZ", inst(100, type_id=6, name="Direxion Daily Semis Bear 3X"), RULES))
         self.assertTrue(R.instrument_eligibility("IBIT", inst(100, type_id=6, name="iShares Bitcoin Trust"), RULES))
@@ -72,8 +73,8 @@ class HardRules(unittest.TestCase):
             R.validate_order({"side": "sell", "symbol": "X", "units": 2}, i, 0, 1, RULES)
 
     def test_held_plain_etf_kept_leveraged_exited(self):
-        m = {"SPY": inst(700, type_id=6, name="SPDR S&P 500 ETF")}
-        plan = engine.plan_cycle(snap(1000, [pos("SPY", 0.3, 700, 700)], m), [], RULES, [], TODAY)
+        m = {"CSPX.L": inst(700, type_id=6, name="iShares Core S&P 500 UCITS ETF")}
+        plan = engine.plan_cycle(snap(1000, [pos("CSPX.L", 0.3, 700, 700)], m), [], RULES, [], TODAY)
         self.assertEqual(plan["orders"], [])  # 17% < 28% ETF trim trigger
         m = {"TQQQ": inst(70, type_id=6, name="ProShares UltraPro QQQ")}
         plan = engine.plan_cycle(snap(1000, [pos("TQQQ", 3, 70, 70)], m), [], RULES, [], TODAY)
@@ -167,7 +168,7 @@ class Buying(unittest.TestCase):
 
     def test_tiny_trim_skipped_for_fees(self):
         m = {"A": inst(100)}
-        # 14 of 100 = 14% > 13.5% trigger; trim of $2 would be eaten by a $2 fee
+        # 14 of 100 = 14% > 13.5% trigger; trim of $2 would be eaten by the fee
         plan = engine.plan_cycle(snap(86, [pos("A", 0.14, 100, 100)], m), [], RULES, [], TODAY)
         self.assertEqual(plan["orders"], [])
         self.assertIn("fee", plan["rejected"][0]["reason"])
@@ -176,9 +177,9 @@ class Buying(unittest.TestCase):
         m = {"A": inst(100)}
         ledger = {"cash": 1000.0, "positions": {}}
         plan = {"account": "paper", "date": "2026-12-09", "orders": [
-            {"side": "buy", "symbol": "A", "instrument_id": 1, "amount_usd": 200.0, "est_fee_usd": 2.0, "reason": "new_position"}]}
+            {"side": "buy", "symbol": "A", "instrument_id": 1, "amount_usd": 200.0, "est_fee_usd": 1.77, "reason": "new_position"}]}
         paper.apply_plan(ledger, plan, m, RULES)
-        self.assertEqual(ledger["cash"], 798.0)
+        self.assertAlmostEqual(ledger["cash"], 1000 - 200 - RULES["costs"]["stock_commission_open_usd"])
 
     def test_low_conviction_never_bought(self):
         m = {"A": inst(100)}
@@ -254,6 +255,21 @@ class ReviewFixes(unittest.TestCase):
         plan = engine.plan_cycle(snap(9000, [pos("A", 10, 100, 100)], m), [], RULES, [], TODAY)
         self.assertEqual([x["symbol"] for x in plan["stop_levels"]], ["A"])
         self.assertLess(plan["stop_levels"][0]["stop_price"], 100)
+
+
+    def test_cfd_holding_is_exited(self):
+        m = {"A": inst(100)}
+        plan = engine.plan_cycle(snap(9000, [pos("A", 10, 100, 100, settlement_types=[0])], m), [], RULES, [], TODAY)
+        self.assertEqual(plan["orders"][0]["reason"], "hard_rule_exit")
+        plan = engine.plan_cycle(snap(9000, [pos("A", 10, 100, 100, settlement_types=[1])], m), [], RULES, [], TODAY)
+        self.assertEqual(plan["orders"], [])
+
+    def test_settlement_parsed_from_raw_portfolio(self):
+        from etoro_trader import snapshot
+        raw = {"clientPortfolio": {"positions": [
+            {"instrumentID": 3000, "settlementTypeID": 0}, {"instrumentID": 3000, "settlementTypeID": 0},
+            {"instrumentID": 1003, "settlementTypeID": 1}]}}
+        self.assertEqual(snapshot.settlement_by_instrument(raw), {3000: [0], 1003: [1]})
 
 
 if __name__ == "__main__":

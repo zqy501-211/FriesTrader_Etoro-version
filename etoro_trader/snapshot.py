@@ -17,12 +17,23 @@ market.json per instrument:
 from __future__ import annotations
 
 
-def from_etoro_portfolio(account: str, portfolio: dict, market: dict) -> dict:
+def settlement_by_instrument(raw: dict | None) -> dict[int, list[int]]:
+    """From the raw /api/v1/trading/info/portfolio body: instrumentID -> settlementTypeIDs
+    of its open positions (0 CFD, 1 Real Asset, ...)."""
+    out: dict[int, set] = {}
+    for p in ((raw or {}).get("clientPortfolio") or {}).get("positions", []):
+        if "settlementTypeID" in p:
+            out.setdefault(p["instrumentID"], set()).add(p["settlementTypeID"])
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def from_etoro_portfolio(account: str, portfolio: dict, market: dict, raw_positions: dict | None = None) -> dict:
     if account not in ("real", "demo"):
         raise ValueError("account must be real or demo")
     if portfolio.get("account") and portfolio["account"] != account:
         raise ValueError(f"portfolio file is for {portfolio['account']}, not {account}")
     t = portfolio["totals"]
+    settle = settlement_by_instrument(raw_positions)
     positions = []
     for h in portfolio.get("holdings", []):
         sym = h["market"]["symbol"]
@@ -36,6 +47,7 @@ def from_etoro_portfolio(account: str, portfolio: dict, market: dict) -> dict:
             "avg_open_rate": h["avgOpenRate"], "value": h["value"], "leverage": h.get("avgLeverage", 1),
             "direction": "short" if h.get("hasLongAndShort") or (h.get("units", 0) < 0) else "long",
             "opened": opened,
+            "settlement_types": settle.get(h["market"]["instrumentId"]),  # None = not checked
         })
     pending = []
     for o in portfolio.get("pendingOrders", []) or []:
